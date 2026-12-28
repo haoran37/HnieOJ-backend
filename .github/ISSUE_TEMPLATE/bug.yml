@@ -1,0 +1,27 @@
+name: 报告问题
+description: 提交可复现的错误或异常行为
+body:
+  - type: markdown
+    attributes:
+      value: 请勿粘贴真实学号、邮箱、密码、Cookie、私有题面或隐藏测试点。
+  - type: textarea
+    id: field-0
+    attributes:
+      label: 出现问题的操作
+      description: 请按顺序写下最短复现步骤，说明所用角色。
+    validations:
+      required: true
+  - type: textarea
+    id: field-1
+    attributes:
+      label: 预期结果与实际结果
+      description: 可以附上去除敏感信息的错误提示或截图。
+    validations:
+      required: true
+  - type: textarea
+    id: field-2
+    attributes:
+      label: 运行环境
+      description: 请提供提交号、操作系统、浏览器或服务版本。
+    validations:
+      required: true

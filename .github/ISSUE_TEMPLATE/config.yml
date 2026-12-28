@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 私密报告安全问题
+    url: https://github.com/haoran37/HnieOJ-backend/security/advisories/new
+    about: 涉及身份认证、隐私、私有数据或沙箱隔离时请使用此入口。

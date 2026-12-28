@@ -1,92 +1,66 @@
-# HnieOJ 单机后端 1.0.0
+<div align="center">
 
-一个 Go 服务负责同源网页、JSON API、SQLite 数据和评测队列。运行用户代码的进程由 [criyle/go-judge](https://github.com/criyle/go-judge/blob/master/README.cn.md) 提供。这里仅维护请求、限额、编译、校验和结果转换。没有 Redis、MySQL、消息队列或服务注册中心。
+# HnieOJ Server
 
-配套使用 [前端 single-host 分支](https://github.com/haoran37/HnieOJ/tree/single-host)。应用版本与 SQLite 结构版本独立编号。
+**用一个 Go 服务管理课程、比赛和评测队列，由独立沙箱执行提交代码**
 
-## 本地开发
+<p>
+  <a href="https://github.com/haoran37/HnieOJ-backend/actions/workflows/ci.yml"><img src="https://github.com/haoran37/HnieOJ-backend/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
+  <img src="https://img.shields.io/badge/0.x-in_development-e5a12b" alt="0.x 开发中">
+  <img src="https://img.shields.io/badge/Go-1.27-00add8" alt="Go 1.27">
+  <img src="https://img.shields.io/badge/SQLite-3-346789" alt="SQLite 3">
+  <img src="https://img.shields.io/badge/go--judge-sandbox-6256b8" alt="go-judge sandbox">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3977c3" alt="MIT"></a>
+</p>
 
-使用 `go.mod` 所列的 Go 工具链。下面假定后端和前端分别放在相邻的 `backend` 和 `frontend` 目录。
+[界面预览](#界面预览) · [快速开始](#快速开始) · [运维手册](docs/deployment.md) · [前端项目](https://github.com/haoran37/HnieOJ) · [参与贡献](CONTRIBUTING.md)
+
+</div>
+
+![运维仪表盘中的待评测队列、提交趋势和服务器资源](docs/images/dashboard.png)
+
+HnieOJ 可以部署在一台 Linux 主机上。Go 服务同时托管网页和 API，SQLite 保存业务数据与待评测任务，题面图片和隐藏测试点存放在本地数据目录。无需单独部署 Redis、MySQL 或消息队列。
+
+> **0.x 开发中，尚未正式发布。** 评分与贡献机制仍在设计。截图来自隔离演示环境，判题机离线时可以浏览与管理题库，提交需要等判题机恢复后才能完成评测。
+
+## 从提交到出分
+
+1. **接收提交**。服务检查题目可见性、课程或比赛资格，将提交写入持久队列。重启后可继续处理未完成的任务。
+2. **隔离执行**。后端将编译与运行交给 [go-judge](https://github.com/criyle/go-judge)。支持普通评测、特殊判题和交互题，语言取决于服务器安装的工具链。
+3. **查看结果**。学生可以查看提交记录，教师按班级导出成绩，管理员可以重判并核对结果变化。
+
+## 界面预览
+
+| 系统状态与存储空间 | 隐藏测试文件管理 |
+| :---: | :---: |
+| [![判题机、CPU、内存和磁盘](docs/images/status.png)](docs/images/status.png) | [![按文件管理输入与输出](docs/images/files.png)](docs/images/files.png) |
+
+## 快速开始
+
+以下命令用于本地试用。请安装 Go 1.27.5、Node.js 24 与 pnpm 10.28.2。若只开发 API，可以跳过前端构建。
 
 ```sh
+git clone https://github.com/haoran37/HnieOJ-backend.git backend
+git clone https://github.com/haoran37/HnieOJ.git frontend
 cd frontend
 pnpm install --frozen-lockfile
 pnpm build
 cd ../backend
-go test ./...
-go vet ./...
 go run .
 ```
 
-访问 [本地站点](http://127.0.0.1:8080)。首次运行会在 `data` 下建立数据库，预置三道题及 `admin` 账号。默认随机密码存放在 `data/initial-password.txt`，管理员改密后请清理该文件。也可仅在首次启动时用 `OJ_ADMIN_PASSWORD` 指定密码。开发时可同时运行前端 `pnpm dev`，Vite 代理 `/api` 到本机 8080。
+打开 [本地站点](http://127.0.0.1:8080)。首次启动会初始化 SQLite、三道示例题和 `admin` 账号。从 `data/initial-password.txt` 读取初始密码，改密后删除该文件。可通过 [健康检查接口](http://127.0.0.1:8080/api/health) 确认服务已启动。
 
-单机实例只启动一个后端进程。启动时重置中断的评测，按提交编号继续取任务。重判会产生新版本，旧任务的结果不会覆盖新判决。判题机离线时待判记录保存在数据库中。每个账号最多同时排队 5 份代码，单份源码最多 128 KiB。单个 JSON 请求上限为 16 MiB。
+### 准备部署
 
-## 登录与缓存
+- **运行判题机**需要支持沙箱隔离的 Linux 环境。按[部署与运维手册](docs/deployment.md)安装系统服务和语言工具链，再从后台的「判题机管理」启动判题机。不要将沙箱端口暴露到公网。
+- **开放注册**前请先配置学院、年级和班级。支持直接注册、管理员审核和关闭注册。启用邮箱验证与找回密码需要配置 SMTP。
+- **升级或迁移**前请停写并备份整个 `data/` 目录和配置。只备份 SQLite 会遗漏图片与测试文件。已有开发库由程序自动升级，详见[数据迁移说明](MIGRATION.md)。
 
-在后台系统配置中调整空闲退出开关、各角色空闲分钟数和最长登录小时数。学生默认 60 分钟 / 168 小时，助教与教师 60 分钟 / 72 小时，管理员和超级管理员 30 分钟 / 24 小时。比赛专用账号免空闲退出，有明确结束时间的比赛按结束时间限制登录。缩短时限对已有会话生效，延长时限不会推迟已签发 Cookie 的到期时间。
+## 贡献与许可
 
-浏览器仅在用户操作时上报活跃状态，常规上报间隔至少 10 秒。服务端按 SQLite 会话记录校验，配置轮询与通知不会续期。默认提前 5 分钟提醒，空闲时限不足 10 分钟时提前一半时间提醒。代码草稿按用户、题目、语言和活动保留在当前标签页，关闭标签页可能丢失。
+欢迎[报告问题](https://github.com/haoran37/HnieOJ-backend/issues/new/choose)、[参与开发](CONTRIBUTING.md)或[私密反馈安全问题](SECURITY.md)。
 
-单进程缓存站点配置 5 秒，后台保存后立即失效。带版本哈希的构建资源可缓存一年，页面入口和公开头像、公开题面图片重新验证后复用。受限图片和业务 JSON 禁止缓存。部署时请同时替换前端和后端。
+感谢[所有贡献者](https://github.com/haoran37/HnieOJ-backend/graphs/contributors)和参与测试的师生。OpenAI Codex 参与了代码实现、回归测试和文档整理。
 
-## Linux 部署
-
-在 Ubuntu 24.04 x86-64、systemd 和 cgroup v2 环境做过联调。目标机器需能启动 go-judge 沙箱并安装对应语言工具链。在构建机的后端目录生成 Linux 可执行文件。
-
-```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o hnieoj .
-```
-
-将 `hnieoj` 和 `deploy/` 复制到服务器 `/opt/hnieoj/`，前端 `dist/` 的内容复制到 `/opt/hnieoj/web/`。安装目录、可执行文件和部署文件由 root 持有。以下操作在服务器执行。
-
-```sh
-cd /opt/hnieoj
-apt-get install -y gcc g++ python3 golang-go openjdk-17-jdk-headless
-sh deploy/install.sh
-systemctl status hnieoj hnieoj-control.path
-curl -fsS http://127.0.0.1:8800/api/stats
-```
-
-安装脚本建立专用系统账号，启动 HTTP 服务与判题机控制单元。后端默认仅监听本机 8800，关闭注册。第一次从 SSH 隧道或 HTTPS 访问，在个人设置中修改密码。进入后台的系统管理、服务管理，先下载判题机，再启动。需能访问 GitHub Releases。下载失败时也可以把对应上游 release 文件复制到 `data/go-judge_1.14.2_linux_amd64`，确保 hnieoj 账号能读取。启动前会校验 SHA-256。
-
-判题机只监听 `127.0.0.1:5050`。systemd 监听受限控制目录，仅处理启动、重启和停止。HTTP 进程以普通用户运行。控制脚本只安装预设版本，通过独立摘要校验后替换 root 持有的程序。升级时须同步部署后端与 `deploy/judge-control.sh`。控制脚本在 systemctl 成功后将请求重命名为同名 .ok 文件，后端还会核验实际运行版本。上游更新时同步调整 `internal/judge/versions.go` 和 `deploy/judge-control.sh` 的版本与摘要，再在测试机验证。`deploy/mount.yaml` 源自上游 Linux 挂载配置，补充 Java 17 所需的只读目录。
-
-在容器中，下载校验通过只代表判题机程序可用。若启动提示 cgroup 文件系统只读，需由平台提供可委派的资源组。如果创建沙箱时报 `operation not permitted`，还需平台支持创建隔离命名空间。应用内更换版本无法补齐这些权限。可将 go-judge 部署在支持隔离的独立 Linux 主机，通过受保护的内网或隧道接入，在后端配置 `OJ_JUDGE_ADDR` 和对应的 `OJ_JUDGE_TOKEN` 后重启服务。不要关闭隔离或直接在应用进程中运行提交代码。
-
-如需调整地址，在 `/opt/hnieoj/site.env` 写入相应环境变量后执行 `systemctl restart hnieoj`。面向实际用户时，在本机前置 HTTPS 反向代理，仅将 HTTP 站点转发给代理，启用 `OJ_HTTPS=1`，不要公开 5050。可用 `journalctl -u hnieoj -u hnieoj-judge -u hnieoj-control` 排查服务问题。
-
-| 变量 | 直接运行的默认值 | 用途 |
-| --- | --- | --- |
-| `OJ_ADDR` | `127.0.0.1:8080` | HTTP 监听地址 |
-| `OJ_WEB` | `../frontend/dist` | 已构建的前端目录 |
-| `OJ_DATA` | `data` | SQLite 数据、首次密码、判题机文件、images 图片和 testdata 测试点 |
-| `OJ_REGISTRATION` | `open` | 注册策略，可填 `closed`、`review`、`open`。后台保存过的设置优先 |
-| `OJ_HTTPS` | 未设置 | 为 HTTPS 代理后的会话 Cookie 加 Secure |
-| `OJ_JUDGE_ADDR` | 未设置 | 设置为已有 go-judge 的 `主机:端口` 后关闭本机安装和启停操作 |
-| `OJ_JUDGE_TOKEN` | 未设置 | 对接已配置鉴权的外部 go-judge |
-| `OJ_JUDGE_AUTOSTART` | 开启 | 设为 `0` 时后端启动时不自动重启已安装的判题机 |
-
-## 数据库
-
-后端只使用一份建库脚本 `schema.sql`。新实例启动时直接建立完整的 SQLite 结构，数据库版本为 24。已有开发库请先备份，再由程序启动时自动识别和升级。不要对旧库手动执行建库脚本，以免跳过数据转换。详见 [迁移说明](MIGRATION.md)。
-
-## 验证与维护
-
-- 在全新的测试实例目录执行 `python3 deploy/smoke.py`。它会读取初始密码，在 8800 端口创建真实提交，检查五种语言的通过、错误答案、编译错误和重判。不要在正式数据上运行。同机启动另一套 go-judge 时必须单独设置 `-dir` 缓存目录、`-cgroup-prefix` 和监听端口，避免退出清理默认缓存时影响现有进程。
-- 单题和批量导出均使用 ZIP，包含题面、图片和隐藏测试文件。仍可导入历史 JSON。前台只返回题面和样例。隐藏数据支持同名 `.in`、`.out` 文件，每题 1 至 200 组，单文件最多 16 MiB，每题合计最多 128 MiB，批量题包测试数据最多 256 MiB。时间单位为 ms，内存为 MiB。
-- 特殊判题的校验器接收输入、标准答案、选手输出、结果文件四个路径参数。交互器接收输入、标准答案、结果文件三个路径参数，标准流与选手程序对接。可写入 `{"status":"accepted","score":100}` 或 `{"status":"wrong_answer","score":0}` 等 JSON。校验器或交互器正常退出才采信结果文件，未写结果时按通过处理。非零退出码 1 或 2 表示错误答案，其他非零退出、超时、超内存等异常按判题失败处理。选手进程异常时该测试点不得分。耗时和内存统计只取选手进程。
-- 备份前停止 `hnieoj`，保留整个 `data` 目录及 `site.env`，备份文件按私密数据保护。升级前同时保留上一版可执行文件及静态资源。当前建表针对首版新库，未实现旧 Java 数据的自动迁移。
-- 当前适合单机试用。Windows 调试按本机已安装的 C、C++、Python 工具链显示语言。学校正式部署前应在目标 Linux 环境复核资源隔离、并发负载、备份恢复与 HTTPS。
-
-
-## 比赛模式和内网访问
-
-在系统配置中选定一场已公开且尚未结束的站内比赛，可启用比赛模式。参与者只可访问指定比赛的报名、题目、提交和榜单。管理员可继续使用后台。比赛结束后，站点自动解除限制。
-
-仅内网访问需要在服务端配置 OJ_INTRANET_CIDRS，值是逗号分隔的可访问网段。超级管理员须从允许的网络启用开关。在反向代理后部署时，将实际代理地址配置在 OJ_TRUSTED_PROXY_CIDRS，并让代理传递客户端地址。未列入信任范围的对端按连接地址识别。启用前应从一台允许接入的机器确认访问路径。公开预览默认关闭此项。
-
-
-## 账号邮箱验证和密码找回
-
-超级管理员先保存 SMTP 配置并发送测试邮件。网站设置中分别开关个人邮箱验证与忘记密码。公开注册时邮箱可选，限制后缀时强制验证码注册。注册审核与邮箱验证独立，所有自助注册都需要选择已配置的学院、年级和班级。账号可在个人设置验证当前邮箱。变更邮箱由原有资料审核处理，获批后需重新验证。密码找回只向当前已验证的邮箱投递验证码。成功改密会退出原有会话。
+[MIT License](LICENSE) · © 2026 HaoRan Lyu

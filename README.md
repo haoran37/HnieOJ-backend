@@ -1,173 +1,92 @@
-﻿# HnieOJ-backend
+# HnieOJ 单机后端 1.0.0
 
-> **项目状态：第一版联调阶段**
-> 当前仓库已完成核心业务接口，并已接入 RabbitMQ + 二开 go-judge 的判题链路；后续重点是接口联调、测试补强和部署验证。
+一个 Go 服务负责同源网页、JSON API、SQLite 数据和评测队列。运行用户代码的进程由 [criyle/go-judge](https://github.com/criyle/go-judge/blob/master/README.cn.md) 提供。这里仅维护请求、限额、编译、校验和结果转换。没有 Redis、MySQL、消息队列或服务注册中心。
 
-[API文档](https://s.apifox.cn/91edc2c6-6918-4179-9852-9ec3742377c8)、[前端仓库](https://github.com/haoran37/HnieOJ)
+配套使用 [前端 single-host 分支](https://github.com/haoran37/HnieOJ/tree/single-host)。应用版本与 SQLite 结构版本独立编号。
 
-## 项目状态
+## 本地开发
 
-HNieOJ-backend 是一个基于 **Spring Cloud Alibaba** 的在线判题系统后端，采用微服务架构。
+使用 `go.mod` 所列的 Go 工具链。下面假定后端和前端分别放在相邻的 `backend` 和 `frontend` 目录。
 
-### 已完成
-
-- 基础微服务骨架与网关转发
-- 认证鉴权（Sa-Token）与内部服务调用约束（`/internal/**`）
-- 用户、题目、提交、比赛、训练、讨论、公告、成就等模块核心接口
-- submission -> RabbitMQ -> go-judge -> submission 的判题回调链路
-- Nacos 配置中心接入、MyBatis-Plus 持久层、统一返回结构（`Result/ResultCode`）
-
-### 后续重点
-
-- 多判题机调度策略与故障摘除
-- 判题链路集成测试与回归测试
-- 本地题目资源存储与 Nginx 静态资源代理的线上联调
-- 前后端接口联调与错误提示打磨
-
-## 模块概览
-
-```text
-HnieOJ-backend/
-├── common                  # 公共模块（工具、常量、异常、通用配置）
-├── gateway                 # API 网关
-├── hnieoj-auth             # 认证服务
-├── hnieoj-user             # 用户服务
-├── hnieoj-problem          # 题目服务
-├── hnieoj-submission       # 提交服务
-├── hnieoj-judge            # 判题服务
-├── hnieoj-contest          # 比赛服务
-├── hnieoj-training         # 训练服务
-├── hnieoj-discussion       # 讨论服务
-├── hnieoj-announcement     # 公告/新闻服务
-└── hnieoj-achievement      # 成就服务
+```sh
+cd frontend
+pnpm install --frozen-lockfile
+pnpm build
+cd ../backend
+go test ./...
+go vet ./...
+go run .
 ```
 
-## 技术栈
+访问 [本地站点](http://127.0.0.1:8080)。首次运行会在 `data` 下建立数据库，预置三道题及 `admin` 账号。默认随机密码存放在 `data/initial-password.txt`，管理员改密后请清理该文件。也可仅在首次启动时用 `OJ_ADMIN_PASSWORD` 指定密码。开发时可同时运行前端 `pnpm dev`，Vite 代理 `/api` 到本机 8080。
 
-- JDK 17
-- Spring Boot 3.2.12
-- Spring Cloud 2023.0.2
-- Spring Cloud Alibaba 2023.0.1.2
-- MySQL 8.0
-- Nacos 2.3.2（注册中心 / 配置中心）
-- Sa-Token（鉴权）
-- Spring Cloud LoadBalancer
-- RabbitMQ（判题异步链路）
-- MyBatis / MyBatis-Plus / Druid
-- Redis
-- Hutool
-- Knife4j
-- Maven
+单机实例只启动一个后端进程。启动时重置中断的评测，按提交编号继续取任务。重判会产生新版本，旧任务的结果不会覆盖新判决。判题机离线时待判记录保存在数据库中。每个账号最多同时排队 5 份代码，单份源码最多 128 KiB。单个 JSON 请求上限为 16 MiB。
 
-## 启动方式（开发环境）
+## 登录与缓存
 
-### 前置依赖
+在后台系统配置中调整空闲退出开关、各角色空闲分钟数和最长登录小时数。学生默认 60 分钟 / 168 小时，助教与教师 60 分钟 / 72 小时，管理员和超级管理员 30 分钟 / 24 小时。比赛专用账号免空闲退出，有明确结束时间的比赛按结束时间限制登录。缩短时限对已有会话生效，延长时限不会推迟已签发 Cookie 的到期时间。
 
-请先自行准备并启动：
+浏览器仅在用户操作时上报活跃状态，常规上报间隔至少 10 秒。服务端按 SQLite 会话记录校验，配置轮询与通知不会续期。默认提前 5 分钟提醒，空闲时限不足 10 分钟时提前一半时间提醒。代码草稿按用户、题目、语言和活动保留在当前标签页，关闭标签页可能丢失。
 
-- MySQL 8.0
-- Redis
-- Nacos 2.3.2
-- RabbitMQ（判题链路开发时需要）
-- 二开 go-judge（可通过部署脚本启动）
-- 本地文件系统目录 `/data/oj/problems`（题面、图片、测试数据）
+单进程缓存站点配置 5 秒，后台保存后立即失效。带版本哈希的构建资源可缓存一年，页面入口和公开头像、公开题面图片重新验证后复用。受限图片和业务 JSON 禁止缓存。部署时请同时替换前端和后端。
 
-### 配置Nacos
+## Linux 部署
 
-详细步骤见 [Nacos Configs](deploy/nacos/README.md)
+在 Ubuntu 24.04 x86-64、systemd 和 cgroup v2 环境做过联调。目标机器需能启动 go-judge 沙箱并安装对应语言工具链。在构建机的后端目录生成 Linux 可执行文件。
 
-### 配置数据库
-
-在 `deploy/mysql/hnieoj_多数据库.sql` 提供了 mysql 的初始化 sql 脚本，可直接构建表结构
-
-在 `deploy/mysql/添加测试数据.sql` 提供了添加测试的 sql 脚本，可用于开发测试
-
-### 编译
-
-```bash
-mvn clean install -DskipTests
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o hnieoj .
 ```
 
-### 启动单个服务
+将 `hnieoj` 和 `deploy/` 复制到服务器 `/opt/hnieoj/`，前端 `dist/` 的内容复制到 `/opt/hnieoj/web/`。安装目录、可执行文件和部署文件由 root 持有。以下操作在服务器执行。
 
-```bash
-mvn -pl gateway spring-boot:run
-mvn -pl hnieoj-auth spring-boot:run
-mvn -pl hnieoj-user spring-boot:run
+```sh
+cd /opt/hnieoj
+apt-get install -y gcc g++ python3 golang-go openjdk-17-jdk-headless
+sh deploy/install.sh
+systemctl status hnieoj hnieoj-control.path
+curl -fsS http://127.0.0.1:8800/api/stats
 ```
 
-### 常用命令
+安装脚本建立专用系统账号，启动 HTTP 服务与判题机控制单元。后端默认仅监听本机 8800，关闭注册。第一次从 SSH 隧道或 HTTPS 访问，在个人设置中修改密码。进入后台的系统管理、服务管理，先下载判题机，再启动。需能访问 GitHub Releases。下载失败时也可以把对应上游 release 文件复制到 `data/go-judge_1.14.2_linux_amd64`，确保 hnieoj 账号能读取。启动前会校验 SHA-256。
 
-```bash
-# 全量测试
-mvn test
+判题机只监听 `127.0.0.1:5050`。systemd 监听受限控制目录，仅处理启动、重启和停止。HTTP 进程以普通用户运行。控制脚本只安装预设版本，通过独立摘要校验后替换 root 持有的程序。升级时须同步部署后端与 `deploy/judge-control.sh`。控制脚本在 systemctl 成功后将请求重命名为同名 .ok 文件，后端还会核验实际运行版本。上游更新时同步调整 `internal/judge/versions.go` 和 `deploy/judge-control.sh` 的版本与摘要，再在测试机验证。`deploy/mount.yaml` 源自上游 Linux 挂载配置，补充 Java 17 所需的只读目录。
 
-# 指定模块测试
-mvn -pl hnieoj-user test
+在容器中，下载校验通过只代表判题机程序可用。若启动提示 cgroup 文件系统只读，需由平台提供可委派的资源组。如果创建沙箱时报 `operation not permitted`，还需平台支持创建隔离命名空间。应用内更换版本无法补齐这些权限。可将 go-judge 部署在支持隔离的独立 Linux 主机，通过受保护的内网或隧道接入，在后端配置 `OJ_JUDGE_ADDR` 和对应的 `OJ_JUDGE_TOKEN` 后重启服务。不要关闭隔离或直接在应用进程中运行提交代码。
 
-# 使用仓库内 Maven settings（如需要）
-mvn -s deploy/maven/settings.xml clean install -DskipTests
-```
+如需调整地址，在 `/opt/hnieoj/site.env` 写入相应环境变量后执行 `systemctl restart hnieoj`。面向实际用户时，在本机前置 HTTPS 反向代理，仅将 HTTP 站点转发给代理，启用 `OJ_HTTPS=1`，不要公开 5050。可用 `journalctl -u hnieoj -u hnieoj-judge -u hnieoj-control` 排查服务问题。
 
-## Docker Compose 开发部署
+| 变量 | 直接运行的默认值 | 用途 |
+| --- | --- | --- |
+| `OJ_ADDR` | `127.0.0.1:8080` | HTTP 监听地址 |
+| `OJ_WEB` | `../frontend/dist` | 已构建的前端目录 |
+| `OJ_DATA` | `data` | SQLite 数据、首次密码、判题机文件、images 图片和 testdata 测试点 |
+| `OJ_REGISTRATION` | `open` | 注册策略，可填 `closed`、`review`、`open`。后台保存过的设置优先 |
+| `OJ_HTTPS` | 未设置 | 为 HTTPS 代理后的会话 Cookie 加 Secure |
+| `OJ_JUDGE_ADDR` | 未设置 | 设置为已有 go-judge 的 `主机:端口` 后关闭本机安装和启停操作 |
+| `OJ_JUDGE_TOKEN` | 未设置 | 对接已配置鉴权的外部 go-judge |
+| `OJ_JUDGE_AUTOSTART` | 开启 | 设为 `0` 时后端启动时不自动重启已安装的判题机 |
 
-本仓库提供服务器 Shell 脚本 + Docker Compose 编排，默认管理后端服务；RabbitMQ 和二开 go-judge 提供可选 Compose 组件，MySQL、Redis、Nacos 继续使用外部已部署实例。
+## 数据库
 
-- Compose 文件：`deploy/docker/docker-compose.dev.yml`
-- 可选 RabbitMQ Compose 文件：`deploy/docker/docker-compose.rabbitmq.yml`
-- 可选 go-judge Compose 文件：`deploy/docker/docker-compose.gojudge.yml`
-- 环境变量示例：`deploy/docker/.env.example`
-- 一键部署脚本：`deploy/scripts/deploy-dev.sh`
-- 从零部署检查清单：`docs/deployment-readiness.md`
-- 默认拉取分支：`dev`
-- 默认部署目录：`/opt/hnieoj/backend`
-- 默认 Gateway 端口映射：`8800:8800`
+后端只使用一份建库脚本 `schema.sql`。新实例启动时直接建立完整的 SQLite 结构，数据库版本为 24。已有开发库请先备份，再由程序启动时自动识别和升级。不要对旧库手动执行建库脚本，以免跳过数据转换。详见 [迁移说明](MIGRATION.md)。
 
-首次部署直接执行 `bash deploy/scripts/deploy-dev.sh`。如果 `/opt/hnieoj/backend/.env` 不存在，脚本会自动生成模板并中止；填入真实密钥后重新执行即可。
+## 验证与维护
 
-私有仓库使用 HTTPS 拉取时，需要在服务器执行前设置 `GIT_TOKEN`，该 Token 只用于 Git 拉取代码，不会写入仓库。
-
-若 Docker Hub 拉取基础镜像较慢，可通过 `JAVA_BASE_IMAGE` 指定可访问的 Java 17 运行时镜像，或在服务器配置 Docker registry mirror。
-
-服务器源码目录只作为部署目录使用，默认部署会丢弃其中的本地改动并对齐远端 `dev` 分支。
-
-常用运维命令：
-
-```bash
-bash deploy/scripts/deploy-dev.sh ps
-bash deploy/scripts/deploy-dev.sh logs gateway
-bash deploy/scripts/deploy-dev.sh restart hnieoj-user
-bash deploy/scripts/deploy-dev.sh rabbitmq-up
-bash deploy/scripts/deploy-dev.sh gojudge-up
-```
-
-## 配置管理（Nacos）
-
-当前项目配置依赖 Nacos，建议区分为：
-
-- `DEFAULT_GROUP`：可公开的业务配置（端口、开关、路由、非敏感参数）
-- `HNIEOJ_JUDGE_GROUP`：判题节点非敏感运行配置（缓存清理、心跳间隔、MQ 重试等）
-- `HNIEOJ_SECRET_GROUP`：敏感配置（数据库密码、Redis 密码、内部 token、MQ 凭证等）
-
-仓库中的 Nacos 配置快照目录：`deploy/nacos`（详见 `deploy/nacos/README.md`）。
-
-> 注意：实际使用中敏感配置应当使用环境变量注入，当前使用 Nacos 配置仅便于开发环境
-
-## 里程碑计划
-
-- [x] 完成 submission -> RabbitMQ -> go-judge 的基础异步判题链路
-- [x] 完成 go-judge 请求封装与状态映射
-- [ ] 完成本地题目资源存储与 Nginx 静态图片代理的线上联调
-- [ ] 支持多判题机负载均衡（节点管理、健康检查、故障摘除）
-- [ ] 补齐判题链路集成测试与回归测试
-
-## 贡献说明
-
-欢迎提交 Issue / PR。提交前请说明影响模块、验证方式和涉及的配置项。
-
-## 许可证
-
-本项目使用 [MIT License](./LICENSE) 开源。
+- 在全新的测试实例目录执行 `python3 deploy/smoke.py`。它会读取初始密码，在 8800 端口创建真实提交，检查五种语言的通过、错误答案、编译错误和重判。不要在正式数据上运行。同机启动另一套 go-judge 时必须单独设置 `-dir` 缓存目录、`-cgroup-prefix` 和监听端口，避免退出清理默认缓存时影响现有进程。
+- 单题和批量导出均使用 ZIP，包含题面、图片和隐藏测试文件。仍可导入历史 JSON。前台只返回题面和样例。隐藏数据支持同名 `.in`、`.out` 文件，每题 1 至 200 组，单文件最多 16 MiB，每题合计最多 128 MiB，批量题包测试数据最多 256 MiB。时间单位为 ms，内存为 MiB。
+- 特殊判题的校验器接收输入、标准答案、选手输出、结果文件四个路径参数。交互器接收输入、标准答案、结果文件三个路径参数，标准流与选手程序对接。可写入 `{"status":"accepted","score":100}` 或 `{"status":"wrong_answer","score":0}` 等 JSON。校验器或交互器正常退出才采信结果文件，未写结果时按通过处理。非零退出码 1 或 2 表示错误答案，其他非零退出、超时、超内存等异常按判题失败处理。选手进程异常时该测试点不得分。耗时和内存统计只取选手进程。
+- 备份前停止 `hnieoj`，保留整个 `data` 目录及 `site.env`，备份文件按私密数据保护。升级前同时保留上一版可执行文件及静态资源。当前建表针对首版新库，未实现旧 Java 数据的自动迁移。
+- 当前适合单机试用。Windows 调试按本机已安装的 C、C++、Python 工具链显示语言。学校正式部署前应在目标 Linux 环境复核资源隔离、并发负载、备份恢复与 HTTPS。
 
 
+## 比赛模式和内网访问
 
+在系统配置中选定一场已公开且尚未结束的站内比赛，可启用比赛模式。参与者只可访问指定比赛的报名、题目、提交和榜单。管理员可继续使用后台。比赛结束后，站点自动解除限制。
+
+仅内网访问需要在服务端配置 OJ_INTRANET_CIDRS，值是逗号分隔的可访问网段。超级管理员须从允许的网络启用开关。在反向代理后部署时，将实际代理地址配置在 OJ_TRUSTED_PROXY_CIDRS，并让代理传递客户端地址。未列入信任范围的对端按连接地址识别。启用前应从一台允许接入的机器确认访问路径。公开预览默认关闭此项。
+
+
+## 账号邮箱验证和密码找回
+
+超级管理员先保存 SMTP 配置并发送测试邮件。网站设置中分别开关个人邮箱验证与忘记密码。公开注册时邮箱可选，限制后缀时强制验证码注册。注册审核与邮箱验证独立，所有自助注册都需要选择已配置的学院、年级和班级。账号可在个人设置验证当前邮箱。变更邮箱由原有资料审核处理，获批后需重新验证。密码找回只向当前已验证的邮箱投递验证码。成功改密会退出原有会话。

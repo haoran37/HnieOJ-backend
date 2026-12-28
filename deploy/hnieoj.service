@@ -1,0 +1,21 @@
+[Unit]
+Description=HnieOJ
+After=network.target hnieoj-control.path
+
+[Service]
+User=hnieoj
+WorkingDirectory=/opt/hnieoj
+Environment=OJ_ADDR=127.0.0.1:8800 OJ_REGISTRATION=closed OJ_WEB=web OJ_CONTROL=/opt/hnieoj/control
+EnvironmentFile=-/opt/hnieoj/site.env
+ExecStart=/opt/hnieoj/hnieoj
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/hnieoj/data /opt/hnieoj/control
+PrivateTmp=yes
+ProtectHome=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

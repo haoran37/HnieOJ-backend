@@ -1,0 +1,113 @@
+package main
+
+import "time"
+
+const rankFilterCTE = `filters(keyword,class_id,college_id,class_name,college_name,grade) AS (VALUES(?,?,?,?,?,?))`
+
+const rankFilterJoin = ` LEFT JOIN account_details d ON d.uid=u.id
+ LEFT JOIN class_catalog c ON c.id=json_extract(d.profile,'$.classId')
+ CROSS JOIN filters f
+`
+
+const rankFilterWhere = ` AND u.state='active'
+   AND instr(lower(u.username||' '||u.name),lower(f.keyword))>0
+   AND (f.class_id='' OR c.id=f.class_id)
+   AND (f.college_id='' OR coalesce(c.college_id,json_extract(d.profile,'$.collegeId'))=f.college_id)
+   AND (f.class_name='' OR coalesce(c.name,u.class)=f.class_name)
+   AND (f.college_name='' OR coalesce(c.college,u.college)=f.college_name)
+   AND (f.grade='' OR coalesce(c.grade,nullif(json_extract(d.profile,'$.grade'),''))=f.grade
+       OR coalesce(c.grade,nullif(json_extract(d.profile,'$.grade'),'')) IS NULL AND instr(u.class,f.grade)>0)`
+
+// 个人主页与贡献榜只统计访客可查阅的内容。
+const publicVotes = `FROM votes v JOIN posts p ON v.post=p.id
+ LEFT JOIN posts parent ON parent.id=p.parent
+ LEFT JOIN posts topic ON topic.id=parent.parent
+ WHERE p.published AND p.kind<>'notice'
+   AND (p.kind<>'announcement'
+        OR (p.starts<=unixepoch() AND (p.ends=0 OR p.ends>unixepoch())))
+   AND (
+      (p.parent IS NULL AND (p.kind<>'discuss' OR p.problem='' OR EXISTS(SELECT 1 FROM problems WHERE id=p.problem AND public)))
+      OR (p.kind='answer' AND parent.kind='discuss' AND parent.published
+          AND (parent.problem='' OR EXISTS(SELECT 1 FROM problems WHERE id=parent.problem AND public)))
+      OR (p.kind='comment' AND parent.kind='answer' AND parent.published AND topic.kind='discuss' AND topic.published
+          AND (topic.problem='' OR EXISTS(SELECT 1 FROM problems WHERE id=topic.problem AND public))))`
+
+// Include users without ranked submissions.
+func searchUsers(q *request) (any, error) {
+	name, account, class := q.param("name"), q.param("studentId"), q.param("class")
+	if name == "" && account == "" && class == "" {
+		return nil, bad("请至少填写一项查询条件")
+	}
+	size, offset := q.page()
+	return listPage(q, func(s scanner) (object, error) {
+		var id int64
+		var name, class string
+		err := s.Scan(&id, &name, &class)
+		return object{"id": id, "name": name, "class": class}, err
+	}, `SELECT u.id,u.name,coalesce(c.name,u.class) FROM users u
+ LEFT JOIN account_details d ON d.uid=u.id
+ LEFT JOIN class_catalog c ON c.id=json_extract(d.profile,'$.classId')
+ WHERE u.state='active' AND u.contest_id=0
+ AND (?='' OR u.username=? COLLATE NOCASE)
+ AND instr(lower(u.name),lower(?))>0 AND instr(lower(coalesce(c.name,u.class)),lower(?))>0
+ ORDER BY (u.name=? COLLATE NOCASE) DESC,u.id LIMIT ? OFFSET ?`, account, account, name, class, name, size, offset)
+}
+
+func rank(q *request) (any, error) {
+	size, offset := q.page()
+	if by := q.param("by"); by == "score" || by == "contribution" {
+		return metricRank(q, by, size, offset)
+	}
+	var since, until int64
+	if span := map[string]int64{"week": 604800, "month": 2592000}[q.param("period")]; span > 0 {
+		since = time.Now().Unix() - span
+	}
+	if month := number(q.param("month")); month >= 1 && month <= 12 {
+		start := time.Date(time.Now().Year(), time.Month(month), 1, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
+		since = start.Unix()
+		until = start.AddDate(0, 1, 0).Unix()
+	}
+	return listPage(q, func(s scanner) (object, error) {
+		var id, solved, accepted, total, duplicate int
+		var name, username, class string
+		err := s.Scan(&id, &username, &name, &class, &solved, &accepted, &total, &duplicate)
+		return object{"id": id, "username": username, "name": name, "class": class, "solved": solved, "accepted": accepted, "total": total, "duplicate": duplicate}, err
+	}, `WITH dates(since,until) AS (VALUES(?,?)), `+rankFilterCTE+`
+ SELECT u.id,u.username,u.name,coalesce(c.name,u.class),
+   count(DISTINCT s.problem) FILTER (WHERE s.status='Accepted') solved,
+   count(*) FILTER (WHERE s.status='Accepted'),count(*),count(*)-count(DISTINCT s.problem)
+ FROM submissions s JOIN users u ON u.id=s.uid JOIN problems p ON p.id=s.problem
+`+rankFilterJoin+` CROSS JOIN dates
+ WHERE p.public=1 AND s.activity IS NULL
+   AND s.created>=dates.since AND (dates.until=0 OR s.created<dates.until)
+`+rankFilterWhere+`
+ GROUP BY u.id ORDER BY solved DESC,count(*),u.id LIMIT ? OFFSET ?`,
+		since, until, q.param("q"), q.param("classId"), q.param("collegeId"), q.param("class"), q.param("college"), q.param("grade"), size, offset)
+}
+
+func leaders(q *request) (any, error) {
+	return metricRank(q, q.param("by"), 10, 0)
+}
+
+func metricRank(q *request, by string, size, offset int64) (any, error) {
+	metric := "score"
+	points := `SELECT uid,sum(best) points FROM (
+ SELECT s.uid,max(s.score) best FROM submissions s JOIN problems p ON p.id=s.problem
+ WHERE p.public AND s.activity IS NULL GROUP BY s.uid,s.problem
+ ) GROUP BY uid`
+	if by == "contribution" {
+		metric = "contribution"
+		points = `SELECT p.uid,sum(v.direction) points ` + publicVotes + ` GROUP BY p.uid`
+	}
+	return listPage(q, func(s scanner) (object, error) {
+		var id, points int
+		var class, name, username string
+		err := s.Scan(&id, &username, &name, &class, &points)
+		return object{"id": id, "username": username, "name": name, "class": class, "major": class, "points": points, metric: points}, err
+	}, `WITH `+rankFilterCTE+`, scores AS (`+points+`)
+ SELECT u.id,u.username,u.name,coalesce(c.name,u.class),scores.points
+ FROM scores JOIN users u ON u.id=scores.uid`+rankFilterJoin+`
+ WHERE 1=1`+rankFilterWhere+`
+ ORDER BY scores.points DESC,u.id LIMIT ? OFFSET ?`,
+		q.param("q"), q.param("classId"), q.param("collegeId"), q.param("class"), q.param("college"), q.param("grade"), size, offset)
+}

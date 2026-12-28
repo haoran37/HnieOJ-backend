@@ -1,0 +1,20 @@
+name: 功能建议
+description: 分享教学、训练或比赛中的改进需求
+body:
+  - type: markdown
+    attributes:
+      value: 请勿粘贴真实学号、邮箱、密码、Cookie、私有题面或隐藏测试点。
+  - type: textarea
+    id: field-0
+    attributes:
+      label: 使用场景
+      description: 谁在什么情况下遇到了困难？
+    validations:
+      required: true
+  - type: textarea
+    id: field-1
+    attributes:
+      label: 希望如何改进
+      description: 请描述具体的操作流程和验收条件。
+    validations:
+      required: true

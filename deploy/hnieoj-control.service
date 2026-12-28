@@ -1,0 +1,7 @@
+[Unit]
+Description=Apply a fixed HnieOJ judge action
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/hnieoj/judge-control.sh
+TimeoutStartSec=25

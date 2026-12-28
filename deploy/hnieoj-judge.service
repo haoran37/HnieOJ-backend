@@ -1,0 +1,12 @@
+[Unit]
+Description=Upstream go-judge for HnieOJ
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/hnieoj
+ExecStart=/opt/hnieoj/go-judge -mount-conf /opt/hnieoj/deploy/mount.yaml -http-addr 127.0.0.1:5050 -parallelism 2 -file-timeout 15m -release -no-fallback
+Restart=on-failure
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=10
+

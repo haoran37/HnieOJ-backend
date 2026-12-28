@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch HnieOJ judge requests
+
+[Path]
+PathExists=/opt/hnieoj/control/restart
+PathExists=/opt/hnieoj/control/stop
+
+[Install]
+WantedBy=multi-user.target

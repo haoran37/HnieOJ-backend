@@ -103,9 +103,36 @@ func TestBaselineAndFutureVersion(t *testing.T) {
 	}
 }
 
+// testSite initializes the latest schema. Remove newer objects before
+// simulating a historical database, so name collisions remain fatal.
+func removePerformanceFixtures(t *testing.T, db *sql.DB) {
+	t.Helper()
+	mustContestExec(t, db, `DROP TRIGGER p1b_sub_stats_ins;
+DROP TRIGGER p1b_sub_stats_del;
+DROP TRIGGER p1b_sub_stats_upd;
+DROP TRIGGER p1b_problem_pub_stats;
+DROP TRIGGER p1b1_sub_cnt_ins;
+DROP TRIGGER p1b1_sub_cnt_del;
+DROP TRIGGER p1b1_sub_cnt_upd;
+DROP INDEX idx_p1b_sub_created_problem;
+DROP INDEX idx_p1b_sub_prac_created;
+DROP INDEX idx_p1b_sub_prac_uid_cover;
+DROP INDEX idx_p1b_sub_problem_id;
+DROP INDEX idx_p1b_sub_uid_id;
+DROP INDEX idx_p1b_posts_kind_pub;
+DROP INDEX idx_p1b_notice_reads_uid;
+DROP INDEX idx_p1b_pups_problem;
+DROP INDEX idx_p1b_pus_rank;
+DROP TABLE problem_practice_stats;
+DROP TABLE practice_user_problem_stats;
+DROP TABLE practice_user_stats;
+DROP TABLE user_submission_stats;`)
+}
+
 func TestUpgradeV22KeepsExistingDirectory(t *testing.T) {
 	a, root, _ := testSite(t)
 	root.call("PUT", "/admin/classes", []group{{"9", "8", "一班", "2025", "学院"}}, 200)
+	removePerformanceFixtures(t, a.db)
 	mustContestExec(t, a.db, "ALTER TABLE sessions DROP COLUMN last_active;DROP TABLE registration_codes;PRAGMA user_version=22")
 	for range 2 {
 		if err := migrate(a.db); err != nil {
@@ -126,6 +153,7 @@ func TestUpgradeV23PreservesSessionAndStartsIdleClock(t *testing.T) {
 	if err := a.db.QueryRow("SELECT created,expires,unixepoch() FROM sessions WHERE token=?", token).Scan(&created, &expires, &started); err != nil {
 		t.Fatal(err)
 	}
+	removePerformanceFixtures(t, a.db)
 	mustContestExec(t, a.db, "ALTER TABLE sessions DROP COLUMN last_active;PRAGMA user_version=23")
 	for range 2 {
 		if err := migrate(a.db); err != nil {

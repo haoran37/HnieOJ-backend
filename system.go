@@ -41,16 +41,27 @@ type config struct {
 	Notice                string        `json:"notice"`
 }
 
+type configSnapshot struct {
+	cfg   config
+	until time.Time
+}
+
+func (a *app) invalidateConfig() {
+	a.cachedConfig.Store(nil)
+}
+
 func (a *app) config() (config, error) {
+	if snap := a.cachedConfig.Load(); snap != nil && time.Now().Before(snap.until) {
+		return snap.cfg, nil
+	}
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
-	if time.Now().Before(a.configUntil) {
-		return a.cachedConfig, nil
+	if snap := a.cachedConfig.Load(); snap != nil && time.Now().Before(snap.until) {
+		return snap.cfg, nil
 	}
-	c, err := readConfig(a.db)
+	c, err := readConfig(a.rdb())
 	if err == nil {
-		a.cachedConfig = c
-		a.configUntil = time.Now().Add(5 * time.Second)
+		a.cachedConfig.Store(&configSnapshot{cfg: c, until: time.Now().Add(5 * time.Second)})
 	}
 	return c, err
 }
@@ -330,7 +341,7 @@ func (a *app) systemRoutes(add registrar) {
 		})
 		if err == nil {
 			a.configMu.Lock()
-			a.configUntil = time.Time{}
+			a.invalidateConfig()
 			a.configMu.Unlock()
 		}
 		if err == nil && q.hub != nil {

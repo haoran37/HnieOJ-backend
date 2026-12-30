@@ -19,17 +19,17 @@ func dashboard(q *request) (any, error) {
 		days = 30
 	}
 	var users, dau, problems, trainings, total, todayCount int
-	err := q.db.QueryRow(`SELECT (SELECT count(*) FROM users WHERE state='active'),
+	err := q.rdb().QueryRow(`SELECT (SELECT count(*) FROM users WHERE state='active'),
  (SELECT count(*) FROM users WHERE state='active' AND last_login>=?1),
  (SELECT count(*) FROM problems),(SELECT count(*) FROM activities WHERE kind='training'),
- count(*),count(*) FILTER(WHERE created>=?1) FROM submissions`, today.Unix()).
+ (SELECT count(*) FROM submissions),(SELECT count(*) FROM submissions WHERE created>=?1)`, today.Unix()).
 		Scan(&users, &dau, &problems, &trainings, &total, &todayCount)
 	if err != nil {
 		return nil, err
 	}
 	var dayAvg, weekAvg, rate float64
 	var completedToday, measured24h int
-	err = q.db.QueryRow(`WITH results AS (
+	err = q.rdb().QueryRow(`WITH results AS (
  SELECT status,time,coalesce(nullif(judged,0),created) AS finished`+finishedRuns+`)
  SELECT count(*) FILTER(WHERE finished>=?1),
  coalesce(avg(status<>'System Error') FILTER(WHERE finished>=?1),0),
@@ -41,7 +41,7 @@ func dashboard(q *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	distribution, err := list(q.db, func(s scanner) (object, error) {
+	distribution, err := list(q.rdb(), func(s scanner) (object, error) {
 		var name string
 		var n int
 		err := s.Scan(&name, &n)
@@ -55,7 +55,7 @@ func dashboard(q *request) (any, error) {
 		return nil, err
 	}
 	start := today.AddDate(0, 0, 1-days)
-	trend, err := list(q.db, func(s scanner) (object, error) {
+	trend, err := list(q.rdb(), func(s scanner) (object, error) {
 		var i, u, n int
 		err := s.Scan(&i, &u, &n)
 		return object{"date": start.AddDate(0, 0, i).Format("01/02"), "users": u, "submissions": n}, err
@@ -69,14 +69,14 @@ func dashboard(q *request) (any, error) {
 		return nil, err
 	}
 	items := func(sql, key string) ([]object, error) {
-		return list(q.db, func(s scanner) (object, error) {
+		return list(q.rdb(), func(s scanner) (object, error) {
 			var id, title string
 			var n int
 			err := s.Scan(&id, &title, &n)
 			return object{"id": id, "title": title, key: n}, err
 		}, sql)
 	}
-	hot, err := items("SELECT p.id,title,count(*) n FROM submissions s JOIN problems p ON p.id=s.problem WHERE s.created>=unixepoch()-604800 GROUP BY p.id ORDER BY n DESC,p.id LIMIT 5", "count")
+	hot, err := items("SELECT p.id,p.title,t.n FROM (SELECT problem,count(*) n FROM submissions INDEXED BY idx_p1b_sub_created_problem WHERE created>=unixepoch()-604800 GROUP BY problem ORDER BY n DESC,problem LIMIT 5) t JOIN problems p ON p.id=t.problem ORDER BY t.n DESC,p.id", "count")
 	if err != nil {
 		return nil, err
 	}

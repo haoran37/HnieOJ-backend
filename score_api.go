@@ -167,7 +167,7 @@ func scoreAction(q *request) (any, error) {
 }
 
 func scoreProfile(q *request, uid int64, out object) error {
-	return transaction(q.db, func(tx *sql.Tx) error {
+	return transaction(q.rdb(), func(tx *sql.Tx) error {
 		var rev, updated int64
 		var rating, peak, confirmed *int
 		var contribution, month, legacy, likes, practice, hold, contests, families int

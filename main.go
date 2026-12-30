@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -27,14 +28,14 @@ import (
 
 type app struct {
 	configMu     sync.Mutex
-	cachedConfig config
-	configUntil  time.Time
+	cachedConfig atomic.Pointer[configSnapshot]
 	images       imageStore
 	loginGuard   loginGuard
 	testRoot     string
 	accountMail  chan accountMailJob
 	network      siteNetwork
 	db           *sql.DB
+	readDB       *sql.DB
 	judge        *judge.Manager
 	hub          *notificationHub
 	wake         chan struct{}
@@ -107,7 +108,7 @@ func serve() error {
 	if err != nil {
 		return err
 	}
-	defer a.db.Close()
+	defer a.closeDB()
 	defer a.judge.Close()
 	a.judge.AutoStart()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -136,17 +137,55 @@ func serve() error {
 }
 
 func openApp(dir string) (*app, error) {
+	return openAppWith(dir, sql.Open)
+}
+
+func openAppWith(dir string, opener func(driverName, dataSourceName string) (*sql.DB, error)) (*app, error) {
 	network, err := readSiteNetwork()
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", filepath.Join(dir, "oj.db")+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
+	dbPath := filepath.Join(dir, "oj.db")
+	readConns := int(number(env("OJ_DB_READ_CONNS", "4")))
+	if readConns < 1 {
+		readConns = 1
+	}
+	cacheKB := number(env("OJ_DB_CACHE_KB", "65536"))
+	mmapBytes := number(env("OJ_DB_MMAP_BYTES", "268435456"))
+	makeDSN := func(readOnly bool) string {
+		q := "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+		if cacheKB > 0 {
+			q += fmt.Sprintf("&_pragma=cache_size(-%d)", cacheKB)
+		}
+		if mmapBytes > 0 {
+			q += fmt.Sprintf("&_pragma=mmap_size(%d)", mmapBytes)
+		}
+		if readOnly {
+			q += "&_pragma=query_only(1)"
+		}
+		return dbPath + q
+	}
+	// 单写连接串行化写事务，独立只读连接池并发服务只读查询。
+	db, err := opener("sqlite", makeDSN(false))
 	if err != nil {
+		if db != nil {
+			_ = db.Close()
+		}
 		return nil, err
 	}
-	// 单机串行化短事务，判题和密码计算都在事务外执行。
 	db.SetMaxOpenConns(1)
-	a := &app{network: network, db: db, judge: judge.NewManager(dir), hub: newNotificationHub(), wake: make(chan struct{}, 1), accountMail: make(chan accountMailJob, 16)}
+	db.SetMaxIdleConns(1)
+	readDB, err := opener("sqlite", makeDSN(true))
+	if err != nil {
+		if readDB != nil {
+			_ = readDB.Close()
+		}
+		_ = db.Close()
+		return nil, err
+	}
+	readDB.SetMaxOpenConns(readConns)
+	readDB.SetMaxIdleConns(readConns)
+	a := &app{network: network, db: db, readDB: readDB, judge: judge.NewManager(dir), hub: newNotificationHub(), wake: make(chan struct{}, 1), accountMail: make(chan accountMailJob, 16)}
 	if _, err = db.Exec("PRAGMA journal_mode=WAL"); err == nil {
 		err = migrate(db)
 	}
@@ -163,7 +202,7 @@ func openApp(dir string) (*app, error) {
 		_, err = db.Exec("UPDATE submissions SET status='Pending' WHERE status IN ('Running','Compiling')")
 	}
 	if err != nil {
-		db.Close()
+		a.closeDB()
 		return nil, err
 	}
 	return a, nil
@@ -428,6 +467,22 @@ func list[T any](db rowQuerier, scan func(scanner) (T, error), query string, arg
 	return out, rows.Err()
 }
 
+func (a *app) closeDB() {
+	if a.readDB != nil && a.readDB != a.db {
+		_ = a.readDB.Close()
+	}
+	if a.db != nil {
+		_ = a.db.Close()
+	}
+}
+
+func (a *app) rdb() *sql.DB {
+	if a.readDB != nil {
+		return a.readDB
+	}
+	return a.db
+}
+
 func transaction(db *sql.DB, fn func(*sql.Tx) error) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -459,17 +514,25 @@ func inserted(res sql.Result, err error) (any, error) {
 }
 
 // 使用同一组过滤条件统计总数，只有分页控件需要额外查询。
-func listPage[T any](q *request, scan func(scanner) (T, error), stmt string, args ...any) ([]T, error) {
+func listPageDB[T any](q *request, db *sql.DB, scan func(scanner) (T, error), stmt string, args ...any) ([]T, error) {
 	if q.param("paged") == "1" {
 		base, ok := strings.CutSuffix(stmt, " LIMIT ? OFFSET ?")
 		if !ok || len(args) < 2 {
 			return nil, errors.New("missing pagination clause")
 		}
 		var n int64
-		if err := q.db.QueryRow("SELECT count(*) FROM ("+base+")", args[:len(args)-2]...).Scan(&n); err != nil {
+		if err := db.QueryRow("SELECT count(*) FROM ("+base+")", args[:len(args)-2]...).Scan(&n); err != nil {
 			return nil, err
 		}
 		q.total = &n
 	}
-	return list(q.db, scan, stmt, args...)
+	return list(db, scan, stmt, args...)
+}
+
+func listPage[T any](q *request, scan func(scanner) (T, error), stmt string, args ...any) ([]T, error) {
+	return listPageDB(q, q.db, scan, stmt, args...)
+}
+
+func listPageRead[T any](q *request, scan func(scanner) (T, error), stmt string, args ...any) ([]T, error) {
+	return listPageDB(q, q.rdb(), scan, stmt, args...)
 }

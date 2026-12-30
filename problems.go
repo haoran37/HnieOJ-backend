@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strconv"
@@ -165,7 +166,7 @@ func seed(tx *sql.Tx) error {
 
 func (a *app) problem(id string, private bool) (p problem, err error) {
 	var tags, st, tests, checker string
-	err = a.db.QueryRow("SELECT p.id,p.title,p.difficulty,"+problemDifficultyRatingSQL+",p.tags,p.source,p.public,p.uploader,p.statement,CASE WHEN ? THEN p.tests ELSE 'null' END,CASE WHEN ? THEN p.checker ELSE 'null' END FROM problems p WHERE p.id=?", private, private, id).Scan(&p.ID, &p.Title, &p.Difficulty, &p.DifficultyRating, &tags, &p.Source, &p.Public, &p.Uploader, &st, &tests, &checker)
+	err = a.rdb().QueryRow("SELECT p.id,p.title,p.difficulty,"+problemDifficultyRatingSQL+",p.tags,p.source,p.public,p.uploader,p.statement,CASE WHEN ? THEN p.tests ELSE 'null' END,CASE WHEN ? THEN p.checker ELSE 'null' END FROM problems p WHERE p.id=?", private, private, id).Scan(&p.ID, &p.Title, &p.Difficulty, &p.DifficultyRating, &tags, &p.Source, &p.Public, &p.Uploader, &st, &tests, &checker)
 	if err != nil {
 		return
 	}
@@ -297,20 +298,9 @@ func problemList(q *request) (any, error) {
 			visibility = 0
 		}
 	}
-	return listPage(q, func(s scanner) (object, error) {
-		var id, title, tags, source, status, mode, uploader string
-		var updated int64
-		var diff, diffRating, total, accepted int
-		var public bool
-		err := s.Scan(&id, &title, &diff, &diffRating, &tags, &source, &public, &total, &accepted, &status, &mode, &updated, &uploader)
-		return object{"id": id, "title": title, "tags": json.RawMessage(tags), "difficulty": diff, "difficultyRating": diffRating, "source": source, "public": public, "total": total, "accepted": accepted, "status": status, "mode": mode, "updated": updated, "uploader": uploader}, err
-	}, `SELECT p.id,title,difficulty,`+problemDifficultyRatingSQL+`,tags,source,public,
- (SELECT count(*) FROM submissions WHERE problem=p.id AND activity IS NULL),
- (SELECT count(*) FROM submissions WHERE problem=p.id AND status='Accepted' AND activity IS NULL),
- COALESCE((SELECT CASE WHEN max(status='Accepted') THEN 'AC' ELSE 'TRY' END FROM submissions WHERE uid=? AND problem=p.id AND activity IS NULL GROUP BY uid),''),json_extract(statement,'$.mode'),updated,uploader
- FROM problems p WHERE (public=1 OR ?) AND (?=0 OR difficulty=?) AND (? OR EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value IN (SELECT value FROM json_each(?))))
+	whereClause := ` WHERE (public=1 OR ?) AND (?=0 OR difficulty=?) AND (? OR EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value IN (SELECT value FROM json_each(?))))
  AND (? OR EXISTS (
-   WITH RECURSIVE source_parts(name,rest) AS (VALUES('',p.source||',') `+splitProblemSources+`)
+   WITH RECURSIVE source_parts(name,rest) AS (VALUES('',p.source||',') ` + splitProblemSources + `)
    SELECT 1 FROM source_parts WHERE name<>'' AND name IN (SELECT value FROM json_each(?))
  ))
  AND (?=-1 OR public=?) AND (
@@ -319,12 +309,41 @@ func problemList(q *request) (any, error) {
      ' '||coalesce(json_extract(statement,'$.output'),'')||' '||coalesce(json_extract(statement,'$.hint'),'')
    ELSE '' END),lower(?))>0
    OR EXISTS(SELECT 1 FROM json_each(p.tags) WHERE instr(lower(value),lower(?))>0)
- )
- ORDER BY length(p.id),p.id LIMIT ? OFFSET ?`, q.user.ID, private, diff, diff, len(tags) == 0, encode(tags), len(sources) == 0, encode(sources), visibility, visibility, q.param("full") == "1", search, search, size, offset)
+ )`
+	filterArgs := []any{private, diff, diff, len(tags) == 0, encode(tags), len(sources) == 0, encode(sources), visibility, visibility, q.param("full") == "1", search, search}
+	if q.param("paged") == "1" {
+		var n int64
+		if err := q.rdb().QueryRow("SELECT count(*) FROM problems p"+whereClause, filterArgs...).Scan(&n); err != nil {
+			return nil, err
+		}
+		q.total = &n
+	}
+	pageSQL := `WITH page_ids AS (
+ SELECT p.id FROM problems p` + whereClause + `
+ ORDER BY length(p.id), p.id LIMIT ? OFFSET ?
+)
+SELECT p.id, p.title, p.difficulty, ` + problemDifficultyRatingSQL + `, p.tags, p.source, p.public,
+ coalesce(ps.total, 0), coalesce(ps.accepted, 0),
+ CASE WHEN up.uid IS NULL THEN '' WHEN up.accepted > 0 THEN 'AC' ELSE 'TRY' END,
+ json_extract(p.statement, '$.mode'), p.updated, p.uploader
+FROM page_ids pg
+JOIN problems p ON p.id = pg.id
+LEFT JOIN problem_practice_stats ps ON ps.problem = p.id
+LEFT JOIN practice_user_problem_stats up ON up.uid = ? AND up.problem = p.id
+ORDER BY length(p.id), p.id`
+	queryArgs := append(append([]any{}, filterArgs...), size, offset, q.user.ID)
+	return list(q.rdb(), func(s scanner) (object, error) {
+		var id, title, tags, source, status, mode, uploader string
+		var updated int64
+		var diff, diffRating, total, accepted int
+		var public bool
+		err := s.Scan(&id, &title, &diff, &diffRating, &tags, &source, &public, &total, &accepted, &status, &mode, &updated, &uploader)
+		return object{"id": id, "title": title, "tags": json.RawMessage(tags), "difficulty": diff, "difficultyRating": diffRating, "source": source, "public": public, "total": total, "accepted": accepted, "status": status, "mode": mode, "updated": updated, "uploader": uploader}, err
+	}, pageSQL, queryArgs...)
 }
 
 func problemSources(q *request, manage bool) (any, error) {
-	return list(q.db, func(s scanner) (string, error) {
+	return list(q.rdb(), func(s scanner) (string, error) {
 		var name string
 		err := s.Scan(&name)
 		return name, err
@@ -358,7 +377,10 @@ func (a *app) problemRoutes(add registrar) {
 		langs := judge.Languages()
 		p.Languages = slices.DeleteFunc(p.Languages, func(l string) bool { return !slices.Contains(langs, l) })
 
-		err = q.db.QueryRow("SELECT count(*),count(*) FILTER(WHERE status='Accepted') FROM submissions WHERE activity IS NULL AND problem=?", p.ID).Scan(&p.Total, &p.Accepted)
+		err = q.rdb().QueryRow("SELECT coalesce(total,0),coalesce(accepted,0) FROM problem_practice_stats WHERE problem=?", p.ID).Scan(&p.Total, &p.Accepted)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = nil
+		}
 		return p, err
 	})
 	add("GET /api/sources", guest, func(q *request) (any, error) { return problemSources(q, false) })

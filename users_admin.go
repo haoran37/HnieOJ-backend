@@ -207,7 +207,7 @@ func resolveClass(db queryRower, p *personal, u *User) error {
 }
 
 func details(q *request, u User, adminView bool) (User, error) {
-	return userDetails(q.db, u, adminView)
+	return userDetails(q.rdb(), u, adminView)
 }
 
 func userDetails(db queryRower, u User, adminView bool) (User, error) {

@@ -43,7 +43,7 @@ func searchUsers(q *request) (any, error) {
 		return nil, bad("请至少填写一项查询条件")
 	}
 	size, offset := q.page()
-	return listPage(q, func(s scanner) (object, error) {
+	return listPageRead(q, func(s scanner) (object, error) {
 		var id int64
 		var name, class string
 		err := s.Scan(&id, &name, &class)
@@ -71,22 +71,32 @@ func rank(q *request) (any, error) {
 		since = start.Unix()
 		until = start.AddDate(0, 1, 0).Unix()
 	}
-	return listPage(q, func(s scanner) (object, error) {
+	scanRank := func(s scanner) (object, error) {
 		var id, solved, accepted, total, duplicate int
 		var name, username, class string
 		err := s.Scan(&id, &username, &name, &class, &solved, &accepted, &total, &duplicate)
 		return object{"id": id, "username": username, "name": name, "class": class, "solved": solved, "accepted": accepted, "total": total, "duplicate": duplicate}, err
-	}, `WITH dates(since,until) AS (VALUES(?,?)), `+rankFilterCTE+`
+	}
+	if since == 0 && until == 0 {
+		return listPageRead(q, scanRank, `WITH `+rankFilterCTE+`
+ SELECT u.id,u.username,u.name,coalesce(c.name,u.class),
+   s.solved, s.accepted, s.total, s.total - s.distinct_problems
+ FROM practice_user_stats s JOIN users u ON u.id=s.uid`+rankFilterJoin+`
+ WHERE s.total>0`+rankFilterWhere+`
+ ORDER BY s.solved DESC, s.total ASC, u.id ASC LIMIT ? OFFSET ?`,
+			q.param("q"), q.param("classId"), q.param("collegeId"), q.param("class"), q.param("college"), q.param("grade"), size, offset)
+	}
+	return listPageRead(q, scanRank, `WITH `+rankFilterCTE+`
  SELECT u.id,u.username,u.name,coalesce(c.name,u.class),
    count(DISTINCT s.problem) FILTER (WHERE s.status='Accepted') solved,
    count(*) FILTER (WHERE s.status='Accepted'),count(*),count(*)-count(DISTINCT s.problem)
- FROM submissions s JOIN users u ON u.id=s.uid JOIN problems p ON p.id=s.problem
-`+rankFilterJoin+` CROSS JOIN dates
+ FROM submissions s INDEXED BY idx_p1b_sub_prac_created JOIN users u ON u.id=s.uid JOIN problems p ON p.id=s.problem
+`+rankFilterJoin+`
  WHERE p.public=1 AND s.activity IS NULL
-   AND s.created>=dates.since AND (dates.until=0 OR s.created<dates.until)
+   AND s.created>=? AND (?=0 OR s.created<?)
 `+rankFilterWhere+`
  GROUP BY u.id ORDER BY solved DESC,count(*),u.id LIMIT ? OFFSET ?`,
-		since, until, q.param("q"), q.param("classId"), q.param("collegeId"), q.param("class"), q.param("college"), q.param("grade"), size, offset)
+		q.param("q"), q.param("classId"), q.param("collegeId"), q.param("class"), q.param("college"), q.param("grade"), since, until, until, size, offset)
 }
 
 func leaders(q *request) (any, error) {
@@ -104,7 +114,7 @@ func metricRank(q *request, by string, size, offset int64) (any, error) {
 		points = `SELECT p.uid,sum(v.direction) points ` + publicVotes + ` GROUP BY p.uid`
 	}
 	var result []object
-	err := transaction(q.db, func(tx *sql.Tx) error {
+	err := transaction(q.rdb(), func(tx *sql.Tx) error {
 		var rev, at int64
 		var enabled bool
 		if err := tx.QueryRow("SELECT enabled,current,coalesce(created,0) FROM score_job LEFT JOIN score_release ON score_release.id=current").Scan(&enabled, &rev, &at); err != nil {

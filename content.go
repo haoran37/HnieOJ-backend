@@ -159,7 +159,7 @@ func posts(q *request) (any, error) {
 	if q.param("sort") == "Hot" {
 		query = strings.Replace(query, "p.pinned DESC,p.id DESC", "p.pinned DESC,reply_total DESC,p.id DESC", 1)
 	}
-	return listPage(q, func(s scanner) (post, error) {
+	return listPageRead(q, func(s scanner) (post, error) {
 		p, err := scanPost(s)
 		if err == nil && (q.user.level() < admin || q.param("manage") != "1") {
 			p.AckCount = 0

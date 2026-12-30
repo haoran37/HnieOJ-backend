@@ -30,13 +30,13 @@ func TestUpgradeLegacyDatabase(t *testing.T) {
 		}
 		var version int
 		var name string
-		if err = a.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != schemaVersion {
+		if err = a.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != latestSchemaVersion {
 			t.Fatalf("migration version %d: %v", version, err)
 		}
 		if err = a.db.QueryRow("SELECT name FROM users WHERE username='legacy'").Scan(&name); err != nil || name != "旧用户" {
 			t.Fatalf("legacy user %s: %v", name, err)
 		}
-		a.db.Close()
+		a.closeDB()
 	}
 }
 

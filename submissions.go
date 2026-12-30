@@ -191,21 +191,196 @@ const staffSubmissionAccess = `NOT EXISTS(SELECT 1 FROM activities a WHERE a.id=
 
 func submissions(q *request) (any, error) {
 	size, off := q.page()
-	stmt := submissionCols + submissionTables + " WHERE (s.uid=? OR ? OR (? AND " + staffSubmissionAccess + ") OR (s.activity IS NULL AND p.public=1))"
-	args := []any{q.user.ID, q.user.level() >= admin, q.user.level() == teacher && q.contestMode == 0, q.user.Username, q.user.ID}
-	for key, col := range map[string]string{"problem": "s.problem", "username": "u.username", "status": "s.status", "language": "s.language", "activity": "s.activity"} {
-		if v := q.param(key); v != "" {
-			stmt += " AND " + col + "=?"
-			args = append(args, v)
+	isAdmin := q.user.level() >= admin
+	isTeacher := q.user.level() == teacher && q.contestMode == 0
+	probF := q.param("problem")
+	userF := q.param("username")
+	statF := q.param("status")
+	langF := q.param("language")
+	actF := q.param("activity")
+	paged := q.param("paged") == "1"
+	noFilters := probF == "" && userF == "" && statF == "" && langF == "" && actF == ""
+
+	// When paged=1, execute count and rows inside one read-only WAL transaction
+	// so total and rows observe the exact same MVCC snapshot without acquiring a write lock.
+	var reader rowQuerier = q.rdb()
+	if paged {
+		tx, err := q.rdb().Begin()
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		reader = tx
+	}
+
+	scanRow := func(s scanner) (object, error) { return scanSubmission(s, false) }
+
+	// Case 1: Unfiltered student or guest listing (hot path).
+	if !isAdmin && !isTeacher && noFilters {
+		if paged {
+			var publicPractice, ownTotal, ownPublicPractice int64
+			if err := reader.QueryRow(`SELECT coalesce(sum(ps.total), 0)
+ FROM problem_practice_stats ps JOIN problems p ON p.id=ps.problem
+ WHERE p.public=1`).Scan(&publicPractice); err != nil {
+				return nil, err
+			}
+			total := publicPractice
+			if q.user.ID > 0 {
+				if err := reader.QueryRow(`SELECT total FROM user_submission_stats WHERE uid=?`, q.user.ID).Scan(&ownTotal); err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return nil, err
+				}
+				if err := reader.QueryRow(`SELECT total FROM practice_user_stats WHERE uid=?`, q.user.ID).Scan(&ownPublicPractice); err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return nil, err
+				}
+				// Exact inclusion-exclusion: |A ∪ B| = |A| + |B| - |A ∩ B|.
+				total = publicPractice + ownTotal - ownPublicPractice
+			}
+			q.total = &total
+			if off >= total {
+				return []object{}, nil
+			}
+		}
+
+		if q.user.ID == 0 {
+			guestSQL := `WITH picked AS (
+ SELECT s.id FROM submissions s JOIN problems p ON p.id=s.problem
+ WHERE s.activity IS NULL AND p.public=1
+ ORDER BY s.id DESC LIMIT ? OFFSET ?
+)
+` + submissionCols + ` FROM picked pk JOIN submissions s ON s.id=pk.id JOIN users u ON u.id=s.uid JOIN problems p ON p.id=s.problem ORDER BY s.id DESC`
+			return list(reader, scanRow, guestSQL, size, off)
+		}
+
+		if off <= 1000 {
+			want := size + off
+			fastSQL := `WITH cand AS (
+ SELECT id FROM (
+   SELECT s.id FROM submissions s JOIN problems p ON p.id=s.problem
+   WHERE s.activity IS NULL AND p.public=1 ORDER BY s.id DESC LIMIT ?
+ )
+ UNION
+ SELECT id FROM (
+   SELECT s.id FROM submissions s WHERE s.uid=? ORDER BY s.id DESC LIMIT ?
+ )
+), picked AS (
+ SELECT id FROM cand ORDER BY id DESC LIMIT ? OFFSET ?
+)
+` + submissionCols + ` FROM picked pk JOIN submissions s ON s.id=pk.id JOIN users u ON u.id=s.uid JOIN problems p ON p.id=s.problem ORDER BY s.id DESC`
+			return list(reader, scanRow, fastSQL, want, q.user.ID, want, size, off)
+		}
+
+		deepSQL := `WITH picked AS (
+ SELECT s.id FROM submissions s JOIN problems p ON p.id=s.problem
+ WHERE (s.uid=? OR (s.activity IS NULL AND p.public=1))
+ ORDER BY s.id DESC LIMIT ? OFFSET ?
+)
+` + submissionCols + ` FROM picked pk JOIN submissions s ON s.id=pk.id JOIN users u ON u.id=s.uid JOIN problems p ON p.id=s.problem ORDER BY s.id DESC`
+		return list(reader, scanRow, deepSQL, q.user.ID, size, off)
+	}
+
+	// Case 2: Unfiltered admin listing.
+	if isAdmin && noFilters {
+		if paged {
+			var total int64
+			if err := reader.QueryRow(`SELECT coalesce(sum(total), 0) FROM user_submission_stats`).Scan(&total); err != nil {
+				return nil, err
+			}
+			q.total = &total
+			if off >= total {
+				return []object{}, nil
+			}
+		}
+		adminSQL := `WITH picked AS (
+ SELECT s.id FROM submissions s ORDER BY s.id DESC LIMIT ? OFFSET ?
+)
+` + submissionCols + ` FROM picked pk JOIN submissions s ON s.id=pk.id JOIN users u ON u.id=s.uid JOIN problems p ON p.id=s.problem ORDER BY s.id DESC`
+		return list(reader, scanRow, adminSQL, size, off)
+	}
+
+	// Case 3: Filtered or teacher listing with role-specialized predicates.
+	// Avoid bound-parameter "? OR (? AND ...)" so SQLite can choose optimal indexes.
+	var joins string
+	var needUsers, needProblems bool
+	var where []string
+	var args []any
+
+	switch {
+	case isAdmin:
+		// Admin sees all submissions matching filters.
+	case isTeacher:
+		needProblems = true
+		where = append(where, "(s.uid=? OR ("+staffSubmissionAccess+") OR (s.activity IS NULL AND p.public=1))")
+		args = append(args, q.user.ID, q.user.Username, q.user.ID)
+	case actF != "":
+		// When filtering by activity, s.activity IS NULL is always false; only own submissions are visible.
+		if q.user.ID == 0 {
+			if paged {
+				var zero int64
+				q.total = &zero
+			}
+			return []object{}, nil
+		}
+		where = append(where, "s.uid=?")
+		args = append(args, q.user.ID)
+	case q.user.ID == 0:
+		needProblems = true
+		where = append(where, "s.activity IS NULL AND p.public=1")
+	default:
+		needProblems = true
+		where = append(where, "(s.uid=? OR (s.activity IS NULL AND p.public=1))")
+		args = append(args, q.user.ID)
+	}
+
+	if userF != "" {
+		needUsers = true
+	}
+	for _, kv := range []struct{ col, v string }{
+		{"s.problem", probF},
+		{"u.username", userF},
+		{"s.status", statF},
+		{"s.language", langF},
+		{"s.activity", actF},
+	} {
+		if kv.v != "" {
+			where = append(where, kv.col+"=?")
+			args = append(args, kv.v)
 		}
 	}
-	return listPage(q, func(s scanner) (object, error) { return scanSubmission(s, false) }, stmt+" ORDER BY s.id DESC LIMIT ? OFFSET ?", append(args, size, off)...)
+
+	if needUsers {
+		joins += " JOIN users u ON u.id=s.uid"
+	}
+	if needProblems {
+		joins += " JOIN problems p ON p.id=s.problem"
+	}
+	whereSQL := ""
+	if len(where) > 0 {
+		whereSQL = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	if paged {
+		var total int64
+		if err := reader.QueryRow("SELECT count(*) FROM submissions s"+joins+whereSQL, args...).Scan(&total); err != nil {
+			return nil, err
+		}
+		q.total = &total
+		if off >= total {
+			return []object{}, nil
+		}
+	}
+
+	rowSQL := `WITH picked AS (
+ SELECT s.id FROM submissions s` + joins + whereSQL + `
+ ORDER BY s.id DESC LIMIT ? OFFSET ?
+)
+` + submissionCols + ` FROM picked pk JOIN submissions s ON s.id=pk.id JOIN users u ON u.id=s.uid JOIN problems p ON p.id=s.problem ORDER BY s.id DESC`
+	return list(reader, scanRow, rowSQL, append(append([]any{}, args...), size, off)...)
 }
 
 func submissionDetail(q *request) (any, error) {
 	var uid int64
 	var staff bool
-	err := q.db.QueryRow("SELECT s.uid,(? OR (? AND "+staffSubmissionAccess+")) FROM submissions s WHERE s.id=?", q.user.level() >= admin, q.user.level() == teacher && q.contestMode == 0, q.user.Username, q.user.ID, q.id()).Scan(&uid, &staff)
+	err := q.rdb().QueryRow("SELECT s.uid,(? OR (? AND "+staffSubmissionAccess+")) FROM submissions s WHERE s.id=?", q.user.level() >= admin, q.user.level() == teacher && q.contestMode == 0, q.user.Username, q.user.ID, q.id()).Scan(&uid, &staff)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +393,7 @@ func submissionDetail(q *request) (any, error) {
 		}
 	}
 	sql += submissionTables + " WHERE s.id=? AND (? OR (p.public AND s.activity IS NULL))"
-	return scanSubmission(q.db.QueryRow(sql, q.id(), own), own)
+	return scanSubmission(q.rdb().QueryRow(sql, q.id(), own), own)
 }
 
 type verdict struct {

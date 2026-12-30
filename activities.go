@@ -935,7 +935,7 @@ func (v activity) resultCutoff(staff bool, now int64) int64 {
 
 func (q *request) scoreboard(v activity, now int64, staffView bool) ([]*standing, error) {
 	cutoff := v.resultCutoff(staffView, now)
-	rows, err := q.db.Query(`SELECT CASE WHEN s.contest_team<>'' THEN 'T'||s.contest_team ELSE 'U'||u.id END,u.id,
+	rows, err := q.rdb().Query(`SELECT CASE WHEN s.contest_team<>'' THEN 'T'||s.contest_team ELSE 'U'||u.id END,u.id,
 CASE WHEN s.contest_team<>'' THEN '队伍 · '||s.contest_team WHEN ?='name' THEN u.name ELSE u.username END,
 coalesce(s.contest_team,'')<>'' OR u.account_type='team',
  u.username,u.name,s.problem,s.created,s.status,s.score

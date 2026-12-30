@@ -64,7 +64,7 @@ func testSite(t *testing.T) (*app, *client, *client) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { a.db.Close() })
+	t.Cleanup(func() { a.closeDB() })
 	h := a.routes(dir)
 	root := &client{t, h, ""}
 	root.login("admin")
@@ -227,12 +227,12 @@ func TestDurableQueue(t *testing.T) {
 	if _, err := a.db.Exec("UPDATE submissions SET status='Running'"); err != nil {
 		t.Fatal(err)
 	}
-	a.db.Close()
+	a.closeDB()
 	site, err := openApp(filepath.Dir(path))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer site.db.Close()
+	defer site.closeDB()
 	if more, err := site.processOne(context.Background()); err != nil || !more {
 		t.Fatal(more, err)
 	}

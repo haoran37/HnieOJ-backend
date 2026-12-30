@@ -27,7 +27,7 @@ func noticeRoutes(add registrar) {
 
 func (q *request) unreadNoticeCount(uid int64) (int, error) {
 	var unread int
-	err := q.db.QueryRow("SELECT count(*) FROM posts p WHERE "+inboxVisibilitySQL+" AND NOT "+noticeReadSQL, uid, uid, uid).Scan(&unread)
+	err := q.rdb().QueryRow("SELECT count(*) FROM posts p WHERE "+inboxVisibilitySQL+" AND NOT "+noticeReadSQL, uid, uid, uid).Scan(&unread)
 	return unread, err
 }
 
@@ -47,7 +47,7 @@ func inboxNotices(q *request) (any, error) {
 		args = append(args, uid)
 	}
 	size, offset := q.page()
-	return listPage(q, func(s scanner) (post, error) {
+	return listPageRead(q, func(s scanner) (post, error) {
 		p, err := scanPost(s)
 		p.ReadCount = 0
 		p.AckCount = 0

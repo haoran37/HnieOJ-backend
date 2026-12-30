@@ -243,10 +243,10 @@ func (q *request) sessionState() (User, string, error) {
 	var revoked string
 	var state string
 	var active, created, expires int64
-	err = q.db.QueryRow("SELECT s.revoked_reason, u.state,s.last_active,s.created,s.expires FROM sessions s JOIN users u ON u.id=s.uid WHERE s.token=? AND s.expires>unixepoch()", tokenHash).Scan(&revoked, &state, &active, &created, &expires)
+	err = q.rdb().QueryRow("SELECT s.revoked_reason, u.state,s.last_active,s.created,s.expires FROM sessions s JOIN users u ON u.id=s.uid WHERE s.token=? AND s.expires>unixepoch()", tokenHash).Scan(&revoked, &state, &active, &created, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		var expired bool
-		if err := q.db.QueryRow("SELECT EXISTS(SELECT 1 FROM expired_contest_sessions WHERE token=? AND expires>unixepoch())", tokenHash).Scan(&expired); err != nil {
+		if err := q.rdb().QueryRow("SELECT EXISTS(SELECT 1 FROM expired_contest_sessions WHERE token=? AND expires>unixepoch())", tokenHash).Scan(&expired); err != nil {
 			return User{}, "", err
 		}
 		if expired {
@@ -263,7 +263,7 @@ func (q *request) sessionState() (User, string, error) {
 	if state != "active" {
 		return User{}, "", nil
 	}
-	u, err := scanUser(q.db.QueryRow("SELECT "+userCols+" FROM users u JOIN sessions s ON u.id=s.uid WHERE s.token=? AND s.expires>unixepoch() AND s.revoked_reason='' AND u.state='active'", tokenHash))
+	u, err := scanUser(q.rdb().QueryRow("SELECT "+userCols+" FROM users u JOIN sessions s ON u.id=s.uid WHERE s.token=? AND s.expires>unixepoch() AND s.revoked_reason='' AND u.state='active'", tokenHash))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, "", nil
 	}
@@ -274,7 +274,7 @@ func (q *request) sessionState() (User, string, error) {
 		return User{}, "kicked", nil
 	}
 	if u.ContestID > 0 {
-		meta, isPublic, _, _, mErr := loadScopedContest(q.db, u.ContestID)
+		meta, isPublic, _, _, mErr := loadScopedContest(q.rdb(), u.ContestID)
 		if mErr != nil {
 			return User{}, "", mErr
 		}
@@ -282,7 +282,7 @@ func (q *request) sessionState() (User, string, error) {
 			return User{}, "contest_expired", nil
 		}
 		var eligible bool
-		if err := q.db.QueryRow("SELECT EXISTS(SELECT 1 FROM allowed_users WHERE activity=? AND uid=?)", u.ContestID, u.ID).Scan(&eligible); err != nil {
+		if err := q.rdb().QueryRow("SELECT EXISTS(SELECT 1 FROM allowed_users WHERE activity=? AND uid=?)", u.ContestID, u.ID).Scan(&eligible); err != nil {
 			return User{}, "", err
 		}
 		if !eligible || u.Role != "STUDENT" {
@@ -842,7 +842,7 @@ func (a *app) accountRoutes(add registrar) {
 			return nil, err
 		}
 		if u.AccountType == "team" {
-			if mapMembers, mErr := loadTeamMembers(q.db, []int64{u.ID}); mErr == nil {
+			if mapMembers, mErr := loadTeamMembers(q.rdb(), []int64{u.ID}); mErr == nil {
 				u.TeamMembers = mapMembers[u.ID]
 			}
 		}
@@ -914,7 +914,7 @@ func (a *app) accountRoutes(add registrar) {
 }
 
 func profile(q *request) (any, error) {
-	u, err := scanUser(q.db.QueryRow("SELECT "+userCols+" FROM users u WHERE id=? AND state='active'", q.id()))
+	u, err := scanUser(q.rdb().QueryRow("SELECT "+userCols+" FROM users u WHERE id=? AND state='active'", q.id()))
 	if err != nil {
 		return nil, err
 	}
@@ -935,12 +935,12 @@ func profile(q *request) (any, error) {
 			return nil, err
 		}
 	}
-	solved, err := list(q.db, func(s scanner) (string, error) { var id string; err := s.Scan(&id); return id, err },
-		"SELECT DISTINCT problem FROM submissions s JOIN problems p ON s.problem=p.id WHERE uid=? AND status='Accepted' AND p.public=1 AND activity IS NULL ORDER BY problem", u.ID)
+	solved, err := list(q.rdb(), func(s scanner) (string, error) { var id string; err := s.Scan(&id); return id, err },
+		"SELECT s.problem FROM practice_user_problem_stats s JOIN problems p ON s.problem=p.id WHERE s.uid=? AND s.accepted>0 AND p.public=1 ORDER BY s.problem", u.ID)
 	if err != nil {
 		return nil, err
 	}
-	awardDetails, err := list(q.db, scanAward, userAwardsQuery, u.ID)
+	awardDetails, err := list(q.rdb(), scanAward, userAwardsQuery, u.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -948,11 +948,11 @@ func profile(q *request) (any, error) {
 	for _, award := range awardDetails {
 		awards = append(awards, award.Title)
 	}
-	wrong, err := list(q.db, func(s scanner) (string, error) { var id string; err := s.Scan(&id); return id, err }, "SELECT problem FROM submissions JOIN problems p ON problem=p.id WHERE uid=? AND p.public AND activity IS NULL GROUP BY problem HAVING max(status='Accepted')=0", u.ID)
+	wrong, err := list(q.rdb(), func(s scanner) (string, error) { var id string; err := s.Scan(&id); return id, err }, "SELECT s.problem FROM practice_user_problem_stats s JOIN problems p ON s.problem=p.id WHERE s.uid=? AND s.accepted=0 AND p.public=1 ORDER BY s.problem", u.ID)
 	if err != nil {
 		return nil, err
 	}
-	summary, err := list(q.db, func(s scanner) (object, error) {
+	summary, err := list(q.rdb(), func(s scanner) (object, error) {
 		var status string
 		var n int
 		err := s.Scan(&status, &n)
@@ -962,7 +962,7 @@ func profile(q *request) (any, error) {
 		return nil, err
 	}
 	history := map[string]int{}
-	rows, err := q.db.Query("SELECT date(created,'unixepoch','+8 hours'),count(*) FROM submissions s JOIN problems p ON problem=p.id WHERE uid=? AND p.public AND activity IS NULL AND created>=unixepoch()-31622400 GROUP BY 1", u.ID)
+	rows, err := q.rdb().Query("SELECT date(created,'unixepoch','+8 hours'),count(*) FROM submissions s JOIN problems p ON problem=p.id WHERE uid=? AND p.public AND activity IS NULL AND created>=unixepoch()-31622400 GROUP BY 1", u.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -983,7 +983,7 @@ func profile(q *request) (any, error) {
 }
 
 func groups(q *request) (any, error) {
-	return list(q.db, func(s scanner) (object, error) {
+	return list(q.rdb(), func(s scanner) (object, error) {
 		var college, class string
 		err := s.Scan(&college, &class)
 		grade := regexp.MustCompile("[0-9]{2}").FindString(class)

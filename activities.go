@@ -20,49 +20,53 @@ type activityItem struct {
 }
 
 type activity struct {
-	TrainingOrder  int            `json:"trainingOrder"`
-	ClassIDs       []string       `json:"classIds"`
-	ClassNames     []string       `json:"classNames,omitempty"`
-	ClassAllowed   bool           `json:"classAllowed"`
-	RankPrivate    bool           `json:"rankPrivate"`
-	RankName       string         `json:"rankName"`
-	ItemSettings   []activityItem `json:"itemSettings,omitempty"`
-	Scope          string         `json:"scope"`
-	Source         string         `json:"source"`
-	Tags           []string       `json:"tags"`
-	Link           string         `json:"link"`
-	Author         string         `json:"author"`
-	Created        int64          `json:"created"`
-	Restricted     bool           `json:"restricted"`
-	Eligible       bool           `json:"eligible,omitempty"`
-	Participants   int            `json:"participants"`
-	Count          int            `json:"count"`
-	Solved         int            `json:"solved"`
-	Favorites      int            `json:"favorites"`
-	Favorite       bool           `json:"favorite"`
-	Rating         float64        `json:"rating"`
-	RatingCount    int            `json:"ratingCount"`
-	MyRating       float64        `json:"myRating"`
-	ID             int64          `json:"id"`
-	Kind           string         `json:"kind"`
-	Title          string         `json:"title"`
-	Body           string         `json:"body"`
-	Rule           string         `json:"rule"`
-	Start          int64          `json:"start"`
-	End            int64          `json:"end"`
-	Public         bool           `json:"public"`
-	AccessMode     string         `json:"accessMode"`
-	IPRestricted   bool           `json:"ipRestricted"`
-	IPWhitelist    []string       `json:"ipWhitelist,omitempty"`
-	ipWhitelistRaw []string
-	Password       string `json:"-"`
-	Locked         bool   `json:"locked"`
-	Class          string `json:"class"`
-	TeamSize       int    `json:"teamSize"`
-	legacyTeam     string
-	Freeze         int64    `json:"freeze"`
-	Items          []string `json:"items"`
-	Joined         bool     `json:"joined"`
+	AutoSimilarityCheck bool           `json:"autoSimilarityCheck"`
+	RatingEnabled       bool           `json:"ratingEnabled"`
+	RatingLocked        bool           `json:"ratingLocked"`
+	RatingMaterials     string         `json:"ratingMaterials"`
+	TrainingOrder       int            `json:"trainingOrder"`
+	ClassIDs            []string       `json:"classIds"`
+	ClassNames          []string       `json:"classNames,omitempty"`
+	ClassAllowed        bool           `json:"classAllowed"`
+	RankPrivate         bool           `json:"rankPrivate"`
+	RankName            string         `json:"rankName"`
+	ItemSettings        []activityItem `json:"itemSettings,omitempty"`
+	Scope               string         `json:"scope"`
+	Source              string         `json:"source"`
+	Tags                []string       `json:"tags"`
+	Link                string         `json:"link"`
+	Author              string         `json:"author"`
+	Created             int64          `json:"created"`
+	Restricted          bool           `json:"restricted"`
+	Eligible            bool           `json:"eligible,omitempty"`
+	Participants        int            `json:"participants"`
+	Count               int            `json:"count"`
+	Solved              int            `json:"solved"`
+	Favorites           int            `json:"favorites"`
+	Favorite            bool           `json:"favorite"`
+	Rating              float64        `json:"rating"`
+	RatingCount         int            `json:"ratingCount"`
+	MyRating            float64        `json:"myRating"`
+	ID                  int64          `json:"id"`
+	Kind                string         `json:"kind"`
+	Title               string         `json:"title"`
+	Body                string         `json:"body"`
+	Rule                string         `json:"rule"`
+	Start               int64          `json:"start"`
+	End                 int64          `json:"end"`
+	Public              bool           `json:"public"`
+	AccessMode          string         `json:"accessMode"`
+	IPRestricted        bool           `json:"ipRestricted"`
+	IPWhitelist         []string       `json:"ipWhitelist,omitempty"`
+	ipWhitelistRaw      []string
+	Password            string `json:"-"`
+	Locked              bool   `json:"locked"`
+	Class               string `json:"class"`
+	TeamSize            int    `json:"teamSize"`
+	legacyTeam          string
+	Freeze              int64    `json:"freeze"`
+	Items               []string `json:"items"`
+	Joined              bool     `json:"joined"`
 }
 
 const activitySQL = `SELECT a.id,kind,title,body,rule,start,end,public,password,class,teamSize,freeze,scope,source,tags,link,author,created,restricted,a.access_mode,a.ip_restricted,a.ip_whitelist,EXISTS(SELECT 1 FROM allowed_users WHERE activity=a.id AND uid=?1),
@@ -74,11 +78,12 @@ const activitySQL = `SELECT a.id,kind,title,body,rule,start,end,public,password,
  coalesce((SELECT round(avg(score), 1) FROM activity_ratings WHERE activity=a.id), 0),
  (SELECT count(*) FROM activity_ratings WHERE activity=a.id),
  coalesce((SELECT score FROM activity_ratings WHERE activity=a.id AND uid=?1), 0),coalesce((SELECT team FROM members WHERE activity=a.id AND uid=?1),'')
- FROM activities a `
+ ,a.auto_similarity,coalesce(cr.enabled,0),a.kind='contest' AND (cr.activity IS NULL OR cr.locked_at<=unixepoch()),coalesce(cr.materials,'')
+ FROM activities a LEFT JOIN contest_rating_policy cr ON cr.activity=a.id `
 
 func scanActivity(s scanner) (v activity, err error) {
 	var items, tags, classes, classNames, whitelist string
-	err = s.Scan(&v.ID, &v.Kind, &v.Title, &v.Body, &v.Rule, &v.Start, &v.End, &v.Public, &v.Password, &v.Class, &v.TeamSize, &v.Freeze, &v.Scope, &v.Source, &tags, &v.Link, &v.Author, &v.Created, &v.Restricted, &v.AccessMode, &v.IPRestricted, &whitelist, &v.Eligible, &items, &v.Joined, &v.Participants, &v.Count, &v.Solved, &v.Favorites, &v.Favorite, &v.RankPrivate, &v.RankName, &v.TrainingOrder, &classes, &classNames, &v.ClassAllowed, &v.Rating, &v.RatingCount, &v.MyRating, &v.legacyTeam)
+	err = s.Scan(&v.ID, &v.Kind, &v.Title, &v.Body, &v.Rule, &v.Start, &v.End, &v.Public, &v.Password, &v.Class, &v.TeamSize, &v.Freeze, &v.Scope, &v.Source, &tags, &v.Link, &v.Author, &v.Created, &v.Restricted, &v.AccessMode, &v.IPRestricted, &whitelist, &v.Eligible, &items, &v.Joined, &v.Participants, &v.Count, &v.Solved, &v.Favorites, &v.Favorite, &v.RankPrivate, &v.RankName, &v.TrainingOrder, &classes, &classNames, &v.ClassAllowed, &v.Rating, &v.RatingCount, &v.MyRating, &v.legacyTeam, &v.AutoSimilarityCheck, &v.RatingEnabled, &v.RatingLocked, &v.RatingMaterials)
 	if err == nil {
 		err = json.Unmarshal([]byte(items), &v.Items)
 	}
@@ -375,12 +380,12 @@ func activityDetail(q *request) (any, error) {
 	cutoff := v.resultCutoff(staffView, now)
 	items, err := list(q.db, func(s scanner) (object, error) {
 		var id, title, displayID, color string
-		var score, difficulty, submitted, accepted int
+		var score, difficulty, difficultyRating, submitted, accepted int
 		var solved bool
 		var tags string
-		err := s.Scan(&id, &title, &score, &difficulty, &tags, &submitted, &accepted, &solved, &displayID, &color)
-		return object{"id": id, "title": title, "score": score, "difficulty": difficulty, "tags": json.RawMessage(tags), "submitted": submitted, "accepted": accepted, "solved": solved, "displayId": displayID, "color": color}, err
-	}, `SELECT p.id,coalesce(nullif(i.display_title,''),p.title),coalesce((SELECT max(score) FROM submissions WHERE problem=p.id AND activity=i.activity AND (coalesce(contest_uid,uid)=? OR (contest_team<>'' AND contest_team=?))),-1),p.difficulty,p.tags,(SELECT count(*) FROM submissions WHERE problem=p.id AND activity=i.activity AND created>=? AND created<?),(SELECT count(*) FROM submissions WHERE created>=? AND created<? AND status='Accepted' AND problem=p.id AND activity=i.activity),EXISTS(SELECT 1 FROM submissions WHERE problem=p.id AND activity=i.activity AND (coalesce(contest_uid,uid)=? OR (contest_team<>'' AND contest_team=?)) AND status='Accepted'),coalesce(nullif(i.display_id,''),p.id),i.color
+		err := s.Scan(&id, &title, &score, &difficulty, &difficultyRating, &tags, &submitted, &accepted, &solved, &displayID, &color)
+		return object{"id": id, "title": title, "score": score, "difficulty": difficulty, "difficultyRating": difficultyRating, "tags": json.RawMessage(tags), "submitted": submitted, "accepted": accepted, "solved": solved, "displayId": displayID, "color": color}, err
+	}, `SELECT p.id,coalesce(nullif(i.display_title,''),p.title),coalesce((SELECT max(score) FROM submissions WHERE problem=p.id AND activity=i.activity AND (coalesce(contest_uid,uid)=? OR (contest_team<>'' AND contest_team=?))),-1),p.difficulty,`+problemDifficultyRatingSQL+`,p.tags,(SELECT count(*) FROM submissions WHERE problem=p.id AND activity=i.activity AND created>=? AND created<?),(SELECT count(*) FROM submissions WHERE created>=? AND created<? AND status='Accepted' AND problem=p.id AND activity=i.activity),EXISTS(SELECT 1 FROM submissions WHERE problem=p.id AND activity=i.activity AND (coalesce(contest_uid,uid)=? OR (contest_team<>'' AND contest_team=?)) AND status='Accepted'),coalesce(nullif(i.display_id,''),p.id),i.color
  FROM items i JOIN problems p ON p.id=i.problem WHERE i.activity=? ORDER BY position`, q.user.ID, v.legacyTeam, v.Start, cutoff, v.Start, cutoff, q.user.ID, v.legacyTeam, v.ID)
 	if err != nil {
 		return nil, err
@@ -435,6 +440,9 @@ func (q *request) homeworkStats(v activity) (object, error) {
 func saveActivity(q *request) (any, error) {
 	var in struct {
 		activity
+		Auto            *bool                        `json:"autoSimilarityCheck"`
+		Enabled         *bool                        `json:"ratingEnabled"`
+		Materials       *string                      `json:"ratingMaterials"`
 		Accounts        []int64                      `json:"accounts"`
 		PendingAccounts []pendingContestAccountInput `json:"pendingAccounts"`
 		AccountNames    []string                     `json:"accountNames"`
@@ -445,6 +453,9 @@ func saveActivity(q *request) (any, error) {
 		return nil, err
 	}
 	v := in.activity
+	if v.Kind != "contest" && ((in.Auto != nil && *in.Auto) || (in.Enabled != nil && *in.Enabled)) {
+		return nil, bad("仅比赛支持赛后查重和个人竞赛计分")
+	}
 	if v.Scope == "" {
 		if v.Kind == "contest" {
 			v.Scope = "INTERNAL"
@@ -645,7 +656,8 @@ func saveActivity(q *request) (any, error) {
 				return err
 			}
 		}
-		if id == 0 {
+		creating := id == 0
+		if creating {
 			r, err := tx.Exec("INSERT INTO activities(kind,title,body,rule,start,end,public,password,class,teamSize,freeze,author) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", v.Kind, v.Title, v.Body, v.Rule, v.Start, v.End, v.Public, key, v.Class, v.TeamSize, v.Freeze, q.user.Username)
 			if err != nil {
 				return err
@@ -672,6 +684,11 @@ func saveActivity(q *request) (any, error) {
 			}
 			if err := validateActivityChanges(tx, id, v); err != nil {
 				return err
+			}
+			if v.Kind == "contest" {
+				if err := saveContestPolicy(tx, q.user, id, v, false, in.Auto, in.Enabled, in.Materials); err != nil {
+					return err
+				}
 			}
 			if err := changed(tx.Exec(`UPDATE activities SET title=?,body=?,rule=?,start=?,end=?,public=?,password=CASE WHEN ? THEN ? ELSE password END,class=?,teamSize=?,freeze=? WHERE id=? AND kind=?`, v.Title, v.Body, v.Rule, v.Start, v.End, v.Public, key != "" || in.ClearKey, key, v.Class, v.TeamSize, v.Freeze, id, v.Kind)); err != nil {
 				return err
@@ -743,6 +760,11 @@ func saveActivity(q *request) (any, error) {
 			}
 		}
 		if v.Kind == "contest" {
+			if creating {
+				if err := saveContestPolicy(tx, q.user, id, v, true, in.Auto, in.Enabled, in.Materials); err != nil {
+					return err
+				}
+			}
 			if err := validateContestRoster(tx, id); err != nil {
 				return err
 			}

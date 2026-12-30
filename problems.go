@@ -28,20 +28,29 @@ type statement struct {
 }
 
 type problem struct {
-	Total      int      `json:"total"`
-	Accepted   int      `json:"accepted"`
-	Uploader   string   `json:"uploader,omitempty"`
-	ID         string   `json:"id"`
-	Title      string   `json:"title"`
-	Difficulty int      `json:"difficulty"`
-	Tags       []string `json:"tags"`
-	Source     string   `json:"source"`
-	Public     bool     `json:"public"`
+	Total            int      `json:"total"`
+	Accepted         int      `json:"accepted"`
+	Uploader         string   `json:"uploader,omitempty"`
+	ID               string   `json:"id"`
+	Title            string   `json:"title"`
+	Difficulty       int      `json:"difficulty"`
+	DifficultyRating int      `json:"difficultyRating,omitempty"`
+	Tags             []string `json:"tags"`
+	Source           string   `json:"source"`
+	Public           bool     `json:"public"`
 	statement
-	TestData *testManifest `json:"testData,omitempty"`
-	Tests   []judge.Case   `json:"tests,omitempty"`
-	Checker *judge.Program `json:"checker,omitempty"`
+	TestData *testManifest  `json:"testData,omitempty"`
+	Tests    []judge.Case   `json:"tests,omitempty"`
+	Checker  *judge.Program `json:"checker,omitempty"`
 }
+
+const problemDifficultyRatingSQL = `COALESCE(
+	(SELECT j.value FROM difficulty_release d, json_each(d.snapshot) j
+	 WHERE j.key = (SELECT family FROM problem_family WHERE problem = p.id)
+	 ORDER BY d.id DESC LIMIT 1),
+	(SELECT difficulty FROM problem_family WHERE problem = p.id),
+	CASE p.difficulty WHEN 1 THEN 800 WHEN 2 THEN 1200 WHEN 3 THEN 1600 WHEN 4 THEN 2000 WHEN 5 THEN 2600 ELSE 0 END
+)`
 
 // Scope local image links only in the response, never in the stored statement.
 var activityImage = regexp.MustCompile(`(!\[[^\]\n]*\]\(\s*<?|src=["'])/api/resources/[0-9]+([)>\s"'])`)
@@ -156,7 +165,7 @@ func seed(tx *sql.Tx) error {
 
 func (a *app) problem(id string, private bool) (p problem, err error) {
 	var tags, st, tests, checker string
-	err = a.db.QueryRow("SELECT id,title,difficulty,tags,source,public,uploader,statement,CASE WHEN ? THEN tests ELSE 'null' END,CASE WHEN ? THEN checker ELSE 'null' END FROM problems WHERE id=?", private, private, id).Scan(&p.ID, &p.Title, &p.Difficulty, &tags, &p.Source, &p.Public, &p.Uploader, &st, &tests, &checker)
+	err = a.db.QueryRow("SELECT p.id,p.title,p.difficulty,"+problemDifficultyRatingSQL+",p.tags,p.source,p.public,p.uploader,p.statement,CASE WHEN ? THEN p.tests ELSE 'null' END,CASE WHEN ? THEN p.checker ELSE 'null' END FROM problems p WHERE p.id=?", private, private, id).Scan(&p.ID, &p.Title, &p.Difficulty, &p.DifficultyRating, &tags, &p.Source, &p.Public, &p.Uploader, &st, &tests, &checker)
 	if err != nil {
 		return
 	}
@@ -291,11 +300,11 @@ func problemList(q *request) (any, error) {
 	return listPage(q, func(s scanner) (object, error) {
 		var id, title, tags, source, status, mode, uploader string
 		var updated int64
-		var diff, total, accepted int
+		var diff, diffRating, total, accepted int
 		var public bool
-		err := s.Scan(&id, &title, &diff, &tags, &source, &public, &total, &accepted, &status, &mode, &updated, &uploader)
-		return object{"id": id, "title": title, "tags": json.RawMessage(tags), "difficulty": diff, "source": source, "public": public, "total": total, "accepted": accepted, "status": status, "mode": mode, "updated": updated, "uploader": uploader}, err
-	}, `SELECT p.id,title,difficulty,tags,source,public,
+		err := s.Scan(&id, &title, &diff, &diffRating, &tags, &source, &public, &total, &accepted, &status, &mode, &updated, &uploader)
+		return object{"id": id, "title": title, "tags": json.RawMessage(tags), "difficulty": diff, "difficultyRating": diffRating, "source": source, "public": public, "total": total, "accepted": accepted, "status": status, "mode": mode, "updated": updated, "uploader": uploader}, err
+	}, `SELECT p.id,title,difficulty,`+problemDifficultyRatingSQL+`,tags,source,public,
  (SELECT count(*) FROM submissions WHERE problem=p.id AND activity IS NULL),
  (SELECT count(*) FROM submissions WHERE problem=p.id AND status='Accepted' AND activity IS NULL),
  COALESCE((SELECT CASE WHEN max(status='Accepted') THEN 'AC' ELSE 'TRY' END FROM submissions WHERE uid=? AND problem=p.id AND activity IS NULL GROUP BY uid),''),json_extract(statement,'$.mode'),updated,uploader

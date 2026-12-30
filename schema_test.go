@@ -3,14 +3,33 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 )
+
+func v24SchemaBaseline(t *testing.T) string {
+	t.Helper()
+	coreTables, _, ok := strings.Cut(schema, "-- v25 tables")
+	if !ok {
+		t.Fatal("missing -- v25 tables marker")
+	}
+	_, afterIdx, ok := strings.Cut(schema, "-- Indexes and triggers")
+	if !ok {
+		t.Fatal("missing -- Indexes and triggers marker")
+	}
+	coreIdx, _, ok := strings.Cut(afterIdx, "-- v25 views, indexes, initialization and triggers")
+	if !ok {
+		t.Fatal("missing -- v25 views, indexes, initialization and triggers marker")
+	}
+	return coreTables + "-- Indexes and triggers\n" + coreIdx
+}
 
 // Restore only the pre-release differences needed by the upgrade fixtures.
 // The baseline itself is tested separately as a standalone SQL script.
 func prepareDevelopmentDB(t *testing.T, db *sql.DB, version int) {
 	t.Helper()
-	mustContestExec(t, db, schema)
+	base := v24SchemaBaseline(t)
+	mustContestExec(t, db, base+"ALTER TABLE activities DROP COLUMN auto_similarity;ALTER TABLE activities DROP COLUMN similarity_generation;")
 	mustContestExec(t, db, "ALTER TABLE sessions DROP COLUMN last_active;DROP TABLE college_grades;DROP TABLE colleges;ALTER TABLE posts DROP COLUMN link")
 	if version < 21 {
 		mustContestExec(t, db, "DROP INDEX users_contest_name")

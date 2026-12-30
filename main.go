@@ -115,6 +115,8 @@ func serve() error {
 	srv := &http.Server{Handler: a.routes(env("OJ_WEB", "../frontend/dist")), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: 60 * time.Second}
 	var wg sync.WaitGroup
 	wg.Go(func() { a.worker(ctx) })
+	wg.Go(func() { a.scoreWorker(ctx) })
+	wg.Go(func() { a.similarityWorker(ctx) })
 	wg.Go(func() { a.accountMailWorker(ctx) })
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
@@ -304,6 +306,10 @@ func (a *app) routes(web string) http.Handler {
 	a.activityRoutes(add)
 	a.contentRoutes(add)
 	a.systemRoutes(add)
+	a.scoreRoutes(add)
+	a.contestRatingRoutes(add)
+	a.similarityRoutes(add)
+	a.jplagRoutes(add)
 	mux.HandleFunc("GET /api/me/notifications/stream", a.handleNotificationStream)
 	mux.HandleFunc("POST /api/admin/judge/upload", a.handleJudgeUpload)
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) { http.Error(w, `{"error":"接口不存在"}`, 404) })

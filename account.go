@@ -952,38 +952,12 @@ func profile(q *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var contribution, rating int
-	err = q.db.QueryRow(`SELECT (SELECT coalesce(sum(direction),0) `+publicVotes+` AND p.uid=?),(SELECT coalesce(sum(best),0) FROM (SELECT max(score) best FROM submissions JOIN problems p ON problem=p.id WHERE uid=? AND p.public AND activity IS NULL GROUP BY problem))`, u.ID, u.ID).Scan(&contribution, &rating)
-	if err != nil {
-		return nil, err
-	}
 	summary, err := list(q.db, func(s scanner) (object, error) {
 		var status string
 		var n int
 		err := s.Scan(&status, &n)
 		return object{"name": status, "value": n}, err
 	}, "SELECT status,count(*) FROM submissions JOIN problems p ON problem=p.id WHERE uid=? AND activity IS NULL AND p.public GROUP BY status", u.ID)
-	if err != nil {
-		return nil, err
-	}
-	records, err := list(q.db, func(s scanner) (object, error) {
-		var day string
-		var points int
-		err := s.Scan(&day, &points)
-		return object{"day": day, "points": points}, err
-	}, `WITH results AS (
- SELECT date(created,'unixepoch','+8 hours') AS day,score-coalesce(max(score) OVER (PARTITION BY problem ORDER BY s.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS delta
- FROM submissions s JOIN problems p ON problem=p.id WHERE uid=? AND p.public AND activity IS NULL)
- SELECT day,sum(sum(max(delta,0))) OVER (ORDER BY day) FROM results GROUP BY day ORDER BY day`, u.ID)
-	if err != nil {
-		return nil, err
-	}
-	votes, err := list(q.db, func(s scanner) (object, error) {
-		var day string
-		var n int
-		err := s.Scan(&day, &n)
-		return object{"day": day, "points": n}, err
-	}, `SELECT date(p.created,'unixepoch','+8 hours'),sum(direction) `+publicVotes+` AND p.uid=? GROUP BY 1 ORDER BY 1`, u.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1001,7 +975,11 @@ func profile(q *request) (any, error) {
 		}
 		history[day] = n
 	}
-	return object{"user": u, "solved": solved, "wrong": wrong, "awards": awards, "awardDetails": awardDetails, "history": history, "distribution": summary, "points": records, "votes": votes, "rating": rating, "contribution": contribution}, rows.Err()
+	out := object{"user": u, "solved": solved, "wrong": wrong, "awards": awards, "awardDetails": awardDetails, "history": history, "distribution": summary}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, scoreProfile(q, u.ID, out)
 }
 
 func groups(q *request) (any, error) {

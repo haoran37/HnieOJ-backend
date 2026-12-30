@@ -1,6 +1,10 @@
 package main
 
-import "time"
+import (
+	"database/sql"
+	"strconv"
+	"time"
+)
 
 const rankFilterCTE = `filters(keyword,class_id,college_id,class_name,college_name,grade) AS (VALUES(?,?,?,?,?,?))`
 
@@ -99,15 +103,58 @@ func metricRank(q *request, by string, size, offset int64) (any, error) {
 		metric = "contribution"
 		points = `SELECT p.uid,sum(v.direction) points ` + publicVotes + ` GROUP BY p.uid`
 	}
-	return listPage(q, func(s scanner) (object, error) {
-		var id, points int
-		var class, name, username string
-		err := s.Scan(&id, &username, &name, &class, &points)
-		return object{"id": id, "username": username, "name": name, "class": class, "major": class, "points": points, metric: points}, err
-	}, `WITH `+rankFilterCTE+`, scores AS (`+points+`)
- SELECT u.id,u.username,u.name,coalesce(c.name,u.class),scores.points
- FROM scores JOIN users u ON u.id=scores.uid`+rankFilterJoin+`
- WHERE 1=1`+rankFilterWhere+`
- ORDER BY scores.points DESC,u.id LIMIT ? OFFSET ?`,
-		q.param("q"), q.param("classId"), q.param("collegeId"), q.param("class"), q.param("college"), q.param("grade"), size, offset)
+	var result []object
+	err := transaction(q.db, func(tx *sql.Tx) error {
+		var rev, at int64
+		var enabled bool
+		if err := tx.QueryRow("SELECT enabled,current,coalesce(created,0) FROM score_job LEFT JOIN score_release ON score_release.id=current").Scan(&enabled, &rev, &at); err != nil {
+			return err
+		}
+		args := []any{q.param("q"), q.param("classId"), q.param("collegeId"), q.param("class"), q.param("college"), q.param("grade")}
+		if enabled && rev > 0 {
+			points = "SELECT uid,points FROM rating_current WHERE points IS NOT NULL"
+			if metric == "contribution" {
+				points = "SELECT uid,points FROM contribution_total WHERE points>0"
+				if q.param("period") == "month" || q.param("month") != "" {
+					month := q.param("month")
+					if month == "" {
+						month = scoreMonth()
+					}
+					if _, err := time.Parse("2006-01", month); err != nil {
+						return bad("月份格式应为 YYYY-MM")
+					}
+					points = "SELECT uid,points FROM contribution_month WHERE month=? AND points>0"
+					args = append(args, month)
+				}
+			}
+		} else {
+			rev = 0
+			at = 0
+		}
+		q.w.Header().Set("X-Score-Release", strconv.FormatInt(rev, 10))
+		base := `WITH ` + rankFilterCTE + `, scores AS (` + points + `)
+ SELECT u.id,u.username,u.name,coalesce(c.name,u.class),scores.points,rank() OVER(ORDER BY scores.points DESC)
+ FROM scores JOIN users u ON u.id=scores.uid` + rankFilterJoin + `
+ WHERE u.contest_id=0 AND u.account_type='personal'` + rankFilterWhere
+		if q.param("paged") == "1" {
+			var total int64
+			if err := tx.QueryRow("SELECT count(*) FROM ("+base+")", args...).Scan(&total); err != nil {
+				return err
+			}
+			q.total = &total
+		}
+		var err error
+		result, err = list(tx, func(s scanner) (object, error) {
+			var id, value, rank int
+			var class, name, username string
+			err := s.Scan(&id, &username, &name, &class, &value, &rank)
+			o := object{"id": id, "username": username, "name": name, "class": class, "major": class, "points": value, metric: value, "rank": rank, "release": rev, "updated": at}
+			if metric == "score" && rev > 0 {
+				o["rating"] = value
+			}
+			return o, err
+		}, base+" ORDER BY scores.points DESC,u.id LIMIT ? OFFSET ?", append(args, size, offset)...)
+		return err
+	})
+	return result, err
 }

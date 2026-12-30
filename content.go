@@ -391,38 +391,119 @@ func savePost(q *request) (any, error) {
 }
 
 func vote(q *request) (any, error) {
-	in := struct{ Direction int }{Direction: 1}
-	if q.ContentLength > 0 {
+	var in struct {
+		Direction *int    `json:"direction"`
+		RequestID *string `json:"requestId"`
+	}
+	if q.ContentLength != 0 {
 		if err := q.read(&in); err != nil {
 			return nil, err
 		}
 	}
-	if in.Direction != 1 && in.Direction != -1 {
+	target := 1
+	if in.Direction != nil {
+		target = *in.Direction
+	}
+	if target < -1 || target > 1 || (in.RequestID == nil && target == 0) {
 		return nil, bad("无效操作")
 	}
-	p, err := q.getPost(q.id())
-	if err != nil {
-		return nil, err
+	if in.RequestID != nil && (in.Direction == nil || len(*in.RequestID) > 128 || strings.TrimSpace(*in.RequestID) == "") {
+		return nil, bad("请提供有效的投票方向和请求号")
 	}
-	if isDiscussKind(p.Kind) && q.user.level() < admin {
-		cfg := q.siteConfig()
-		if !cfg.DiscussEnabled {
-			return nil, problemError{403, "站点已关闭讨论功能"}
+	id, reader := q.id(), q.user.ID
+	var response json.RawMessage
+	err := transaction(q.db, func(tx *sql.Tx) error {
+		if in.RequestID != nil {
+			result, err := tx.Exec("INSERT INTO contribution_request(reader,request_id,post,direction) VALUES(?,?,?,?) ON CONFLICT(reader,request_id) DO NOTHING", reader, *in.RequestID, id, target)
+			if err != nil {
+				return err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				var saved string
+				var post int64
+				var direction int
+				if err := tx.QueryRow("SELECT post,direction,response FROM contribution_request WHERE reader=? AND request_id=?", reader, *in.RequestID).Scan(&post, &direction, &saved); err != nil {
+					return err
+				}
+				if id != post || target != direction {
+					return problemError{409, "请求号已用于其他投票操作"}
+				}
+				response = json.RawMessage(saved)
+				return nil
+			}
 		}
-		if !cfg.DiscussPostingEnabled {
-			return nil, problemError{403, "站点当前暂停发布讨论与评论"}
+		var p post
+		for current := id; current != 0; {
+			item, err := scanPost(tx.QueryRow(postSQL+" AND p.id=?", append(q.postArgs(), current)...))
+			if err != nil {
+				return err
+			}
+			if current == id {
+				p = item
+			}
+			current = item.Parent
 		}
-	}
-	return nil, transaction(q.db, func(tx *sql.Tx) error {
-		r, err := tx.Exec("DELETE FROM votes WHERE post=? AND uid=? AND direction=?", p.ID, q.user.ID, in.Direction)
-		if err != nil {
+		if p.ID == 0 {
+			return missing
+		}
+		if isDiscussKind(p.Kind) {
+			if q.user.level() < admin {
+				cfg := q.siteConfig()
+				if !cfg.DiscussEnabled {
+					return problemError{403, "站点已关闭讨论功能"}
+				}
+				if !cfg.DiscussPostingEnabled {
+					return problemError{403, "站点当前暂停发布讨论与评论"}
+				}
+			}
+			if in.RequestID != nil && target != 0 && p.User == reader {
+				return problemError{403, "不能给自己的内容投票"}
+			}
+			if target != 0 && p.Direction != target {
+				var visible bool
+				if err := tx.QueryRow("SELECT visible FROM contribution_chain WHERE post=?", id).Scan(&visible); err != nil {
+					return err
+				}
+				if !visible {
+					return missing
+				}
+			}
+		}
+		if in.RequestID == nil && target == p.Direction {
+			target = 0
+		}
+		if target != p.Direction {
+			var err error
+			if target == 0 {
+				_, err = tx.Exec("DELETE FROM votes WHERE post=? AND uid=?", id, reader)
+			} else {
+				_, err = tx.Exec("INSERT INTO votes(post,uid,direction) VALUES(?,?,?) ON CONFLICT(post,uid) DO UPDATE SET direction=excluded.direction", id, reader, target)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		var eligible bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM contribution_recognition r JOIN contribution_chain c ON c.post=r.post
+ WHERE r.post=? AND r.reader=? AND r.day IS NOT NULL AND NOT r.invalid AND c.visible)`, id, reader).Scan(&eligible); err != nil {
 			return err
 		}
-		if n, _ := r.RowsAffected(); n == 0 {
-			_, err = tx.Exec("INSERT OR REPLACE INTO votes VALUES(?,?,?)", p.ID, q.user.ID, in.Direction)
+		hint := "本次操作不计入贡献"
+		if eligible && target != p.Direction {
+			hint = "按首次点赞日期和限额重新结算，实际贡献以发布结果为准"
 		}
-		return err
+		response = json.RawMessage(encode(object{"ok": true, "direction": target, "voted": target == 1, "contributionMessage": hint}))
+		if in.RequestID != nil {
+			_, err := tx.Exec("UPDATE contribution_request SET response=? WHERE reader=? AND request_id=?", string(response), reader, *in.RequestID)
+			return err
+		}
+		return nil
 	})
+	return response, err
 }
 
 func requests(q *request) (any, error) {
@@ -632,6 +713,7 @@ func (a *app) contentRoutes(add registrar) {
 		return nil, err
 	})
 	add("POST /api/posts/{id}/vote", student, vote)
+	add("PUT /api/admin/contribution/{id}/review", root, reviewContribution)
 	add("GET /api/requests", student, requests)
 	add("POST /api/requests", student, apply)
 	add("PUT /api/admin/requests/{id}", admin, review)

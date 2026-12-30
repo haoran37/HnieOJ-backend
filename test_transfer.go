@@ -20,6 +20,8 @@ import (
 
 func problemBodyLimit(pattern string) int64 {
 	switch pattern {
+	case "POST /api/admin/jplag/upload":
+		return 513 << 20
 	case "POST /api/admin/problems/import":
 		return packageUploadLimit
 	case "POST /api/admin/testdata/preview", "PUT /api/admin/problems/{id}/testdata":

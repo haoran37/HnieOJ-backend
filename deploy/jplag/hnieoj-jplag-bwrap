@@ -1,0 +1,6 @@
+abi <abi/4.0>,
+include <tunables/global>
+
+profile hnieoj-jplag-bwrap /usr/libexec/hnieoj/jplag/bwrap flags=(unconfined) {
+  userns,
+}

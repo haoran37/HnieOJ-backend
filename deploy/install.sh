@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+case "${1:-}" in ''|--with-jplag) ;; *) echo 'usage: sh deploy/install.sh [--with-jplag]' >&2; exit 2 ;; esac
 cd /opt/hnieoj
 # 从 Windows 打包的文件可能带有组写入权限。
 chmod -R go-w deploy
@@ -12,4 +13,7 @@ chmod 0755 hnieoj
 systemctl daemon-reload
 systemctl enable --now hnieoj-control.path
 systemctl enable hnieoj.service
+if [ "${1:-}" = "--with-jplag" ]; then
+    exec bash deploy/jplag/setup.sh install
+fi
 systemctl restart hnieoj.service

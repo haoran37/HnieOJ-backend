@@ -16,7 +16,7 @@ go test -count=1 -timeout 15m ./...
 
 ## 旧版业务参考
 
-早期 Java 服务的比赛报名、作业归属与成绩统计讨论见 [#10](https://github.com/haoran37/HnieOJ-backend/pull/10)。当前系统采用 Go 与 SQLite，迁移时请以[业务核对表](MIGRATION.md)和现行测试为准。评分与贡献规则仍待设计。
+早期 Java 服务的比赛报名、作业归属与成绩统计讨论见 [#10](https://github.com/haoran37/HnieOJ-backend/pull/10)。当前系统采用 Go 与 SQLite（v25），迁移时请以[业务核对表](MIGRATION.md)、[评分与查重接口速查](docs/rating-and-similarity.md)和现行测试为准。
 
 ## 提交与版本
 

@@ -711,3 +711,21 @@ func BenchmarkPhase1B1SubmissionsPaged100k(b *testing.B) {
 		}
 	}
 }
+
+func TestMigrationObjectCollision(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(schema + "CREATE TABLE user_submission_stats(uid INTEGER PRIMARY KEY,total INTEGER); INSERT INTO user_submission_stats VALUES(7,99)"); err != nil {
+		t.Fatal(err)
+	}
+	if migrate(db) == nil {
+		t.Fatal("unexpected upgrade over existing object")
+	}
+	var version, total, extra int
+	if err = db.QueryRow("SELECT user_version, (SELECT total FROM user_submission_stats WHERE uid=7), (SELECT count(*) FROM sqlite_schema WHERE name='practice_user_stats') FROM pragma_user_version").Scan(&version, &total, &extra); err != nil || version != 25 || total != 99 || extra != 0 {
+		t.Fatalf("version=%d total=%d extra=%d err=%v", version, total, extra, err)
+	}
+}

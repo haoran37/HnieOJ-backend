@@ -215,8 +215,8 @@ verify_checksum "$TMPDIR/backend/$SUM_ASSET" "$BACKEND_ASSET" "$TMPDIR/backend"
 verify_checksum "$TMPDIR/frontend/$SUM_ASSET" "$FRONTEND_ASSET" "$TMPDIR/frontend"
 
 log "预解压校验目录结构..."
-tar -xzf "$TMPDIR/backend/$BACKEND_ASSET" -C "$TMPDIR/stage-backend"
-tar -xzf "$TMPDIR/frontend/$FRONTEND_ASSET" -C "$TMPDIR/stage-frontend"
+tar --no-same-owner --no-same-permissions -xzf "$TMPDIR/backend/$BACKEND_ASSET" -C "$TMPDIR/stage-backend"
+tar --no-same-owner --no-same-permissions -xzf "$TMPDIR/frontend/$FRONTEND_ASSET" -C "$TMPDIR/stage-frontend"
 
 [[ -f "$TMPDIR/stage-backend/hnieoj" ]] || die "后端包缺少 hnieoj 可执行文件"
 [[ -f "$TMPDIR/stage-backend/deploy/install.sh" ]] || die "后端包缺少 deploy/install.sh"

@@ -292,13 +292,17 @@ func (a *app) jpApply(q *request, action string, in jpAction, s *jpState, probe 
 	base := filepath.Join(a.jpDir(), v.Version)
 	switch action {
 	case "upload", "download":
-		p := v.Jar
-		if in.Kind == "jdk" {
-			p = v.JDK
-		} else if in.Kind != "jar" {
+		var kind string
+		var p jpPackage
+		switch in.Kind {
+		case "jar":
+			kind, p = "jar", v.Jar
+		case "jdk":
+			kind, p = "jdk", v.JDK
+		default:
 			return bad("请选择 JAR 或 JDK")
 		}
-		if _, err = os.Lstat(filepath.Join(base, in.Kind)); !errors.Is(err, os.ErrNotExist) {
+		if _, err = os.Lstat(filepath.Join(base, kind)); !errors.Is(err, os.ErrNotExist) {
 			return problemError{409, "已安装的程序包禁止覆盖"}
 		}
 		if action == "download" {
@@ -307,7 +311,7 @@ func (a *app) jpApply(q *request, action string, in jpAction, s *jpState, probe 
 				return e
 			}
 			defer body.Close()
-			return jpInstall(base, in.Kind, action, p, body, nil)
+			return jpInstall(base, kind, action, p, body, nil)
 		}
 		q.Body = http.MaxBytesReader(q.w, q.Body, p.Max+(1<<20))
 		reader, e := q.MultipartReader()
@@ -318,7 +322,7 @@ func (a *app) jpApply(q *request, action string, in jpAction, s *jpState, probe 
 		if e != nil || part.FormName() != "file" || part.FileName() == "" {
 			return bad("缺少官方包文件")
 		}
-		return jpInstall(base, in.Kind, action, p, part, func() error {
+		return jpInstall(base, kind, action, p, part, func() error {
 			if _, e := reader.NextPart(); e != io.EOF {
 				return bad("只允许上传一个文件")
 			}

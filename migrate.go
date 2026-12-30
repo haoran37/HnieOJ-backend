@@ -17,24 +17,39 @@ func migrate(db *sql.DB) error {
 		if err := tx.QueryRow("PRAGMA user_version").Scan(&current); err != nil {
 			return err
 		}
-		if current < 0 || current > schemaVersion {
-			return fmt.Errorf("unsupported database version %d (expected at most %d)", current, schemaVersion)
+		if current < 0 || current > latestSchemaVersion {
+			return fmt.Errorf("unsupported database version %d (expected at most %d)", current, latestSchemaVersion)
 		}
-		if current == schemaVersion {
+		if current == latestSchemaVersion {
 			return nil
 		}
-		var exists bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='users')").Scan(&exists); err != nil {
-			return err
+		if current < schemaVersion {
+			var exists bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='users')").Scan(&exists); err != nil {
+				return err
+			}
+			if exists {
+				if err := upgradeDevelopmentDB(tx, current); err != nil {
+					return err
+				}
+			} else {
+				if current != 0 {
+					return fmt.Errorf("database v%d has no users table", current)
+				}
+				if _, err := tx.Exec(schema); err != nil {
+					return err
+				}
+			}
 		}
-		if exists {
-			return upgradeDevelopmentDB(tx, current)
+		if current < 26 {
+			if err := applyV26Migration(tx); err != nil {
+				return err
+			}
 		}
-		if current != 0 {
-			return fmt.Errorf("database v%d has no users table", current)
+		if current < latestSchemaVersion {
+			return applyV27Migration(tx)
 		}
-		_, err := tx.Exec(schema)
-		return err
+		return nil
 	})
 }
 

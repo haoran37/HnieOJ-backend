@@ -47,6 +47,15 @@ UPDATE sessions SET last_active=unixepoch() WHERE expires>unixepoch();`},
 			}
 		}
 	}
+	var similarityColumns int
+	if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info('activities') WHERE name='auto_similarity'").Scan(&similarityColumns); err != nil {
+		return err
+	}
+	if version < 25 && similarityColumns == 0 {
+		if _, err := tx.Exec("ALTER TABLE activities ADD COLUMN auto_similarity INTEGER NOT NULL DEFAULT 0; ALTER TABLE activities ADD COLUMN similarity_generation INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(tables); err != nil {
 		return err
 	}
@@ -183,8 +192,16 @@ WHERE kind = 'news';`},
 			return err
 		}
 	}
-	_, err := tx.Exec(indexes)
-	return err
+	if _, err := tx.Exec(indexes); err != nil {
+		return err
+	}
+	// Existing installations keep their public legacy boards until an administrator
+	// has checked the isolated opening release and explicitly enabled the new board.
+	if version < 25 {
+		_, err := tx.Exec("UPDATE score_job SET enabled=0")
+		return err
+	}
+	return nil
 }
 
 const classProfileBackfill = `-- 以稳定班级编号修正旧库中已绑定账号的显示资料。

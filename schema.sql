@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS activities (
  training_order INTEGER NOT NULL DEFAULT 0,
  access_mode TEXT NOT NULL DEFAULT 'register',
  ip_restricted INTEGER NOT NULL DEFAULT 0,
- ip_whitelist TEXT NOT NULL DEFAULT '[]'
+ ip_whitelist TEXT NOT NULL DEFAULT '[]',
+ auto_similarity INTEGER NOT NULL DEFAULT 0, similarity_generation INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS allowed_users (
@@ -267,6 +268,196 @@ CREATE TABLE IF NOT EXISTS registration_codes(
  attempts INTEGER NOT NULL DEFAULT 0
 );
 
+-- v25 tables
+
+CREATE TABLE IF NOT EXISTS score_event(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,uid INTEGER NOT NULL DEFAULT 0,
+ activity INTEGER NOT NULL DEFAULT 0,source INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,
+ at INTEGER NOT NULL DEFAULT(unixepoch()),facts TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS score_release(
+ id INTEGER PRIMARY KEY,watermark INTEGER NOT NULL UNIQUE,created INTEGER NOT NULL DEFAULT(unixepoch()),
+ rule TEXT NOT NULL DEFAULT 'v1',people INTEGER NOT NULL,reason TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS score_job(
+ id INTEGER PRIMARY KEY CHECK(id=1),current INTEGER DEFAULT 0,enabled INTEGER DEFAULT 1,
+ opening INTEGER NOT NULL,attempts INTEGER DEFAULT 0,error TEXT DEFAULT '',lease INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS problem_family(
+ problem TEXT PRIMARY KEY,family TEXT NOT NULL,difficulty INTEGER NOT NULL,visible_since INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS difficulty_release(
+ id INTEGER PRIMARY KEY,at INTEGER DEFAULT(unixepoch()),actor INTEGER,term TEXT,evidence TEXT UNIQUE,reason TEXT,snapshot TEXT
+);
+
+CREATE TABLE IF NOT EXISTS rating_state(
+ uid INTEGER,release INTEGER,points INTEGER,practice REAL,hold REAL,confirmed REAL,contests INTEGER,peak REAL,families INTEGER,
+ internal TEXT NOT NULL,PRIMARY KEY(uid,release)
+);
+
+CREATE TABLE IF NOT EXISTS rating_current(uid INTEGER PRIMARY KEY,release INTEGER NOT NULL,points INTEGER);
+
+CREATE TABLE IF NOT EXISTS practice_first(
+ uid INTEGER,release INTEGER,family TEXT,submission INTEGER,at INTEGER,PRIMARY KEY(uid,release,family)
+);
+
+CREATE TABLE IF NOT EXISTS rating_history(
+ uid INTEGER,release INTEGER,seq INTEGER,at INTEGER,reason TEXT,before INTEGER,after INTEGER,hold REAL,practice REAL,confirmed REAL,activity INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(uid,release,seq)
+);
+
+CREATE TABLE IF NOT EXISTS contest_rating_result(
+ activity INTEGER,release INTEGER,uid INTEGER,n INTEGER,result TEXT,PRIMARY KEY(activity,release,uid)
+);
+
+CREATE TABLE IF NOT EXISTS contest_rating_policy (
+ activity INTEGER PRIMARY KEY REFERENCES activities(id) ON DELETE CASCADE,
+ enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+ materials TEXT NOT NULL DEFAULT '',
+ rule_version INTEGER NOT NULL DEFAULT 1,
+ locked_at INTEGER NOT NULL,
+ contest_rule TEXT NOT NULL,
+ personal INTEGER NOT NULL,
+ families TEXT NOT NULL,
+ revision INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS contest_rating_revision (
+ activity INTEGER NOT NULL, revision INTEGER NOT NULL,
+ token TEXT NOT NULL, actor INTEGER NOT NULL, reason TEXT NOT NULL,
+ confirmed INTEGER NOT NULL DEFAULT(unixepoch()),
+ snapshot TEXT NOT NULL,
+ PRIMARY KEY(activity,revision)
+);
+
+CREATE TABLE IF NOT EXISTS contest_rating_binding (
+ activity INTEGER NOT NULL REFERENCES contest_rating_policy(activity) ON DELETE CASCADE,
+ account INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ person INTEGER NOT NULL REFERENCES users(id),
+ PRIMARY KEY(activity,account), UNIQUE(activity,person)
+);
+
+CREATE TABLE IF NOT EXISTS similarity_runs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ activity INTEGER NOT NULL REFERENCES activities(id) ON DELETE CASCADE,
+ start INTEGER NOT NULL, end INTEGER NOT NULL, generation INTEGER NOT NULL,
+ problem TEXT NOT NULL DEFAULT '', manual INTEGER NOT NULL DEFAULT 0,
+ forced INTEGER NOT NULL DEFAULT 0, stale INTEGER NOT NULL DEFAULT 0,
+ version TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'waiting',
+ reason TEXT NOT NULL DEFAULT '等待评测及程序就绪',
+ fingerprint TEXT NOT NULL DEFAULT '', omissions TEXT NOT NULL DEFAULT '[]',
+ options TEXT NOT NULL DEFAULT 'RUN --cluster-skip --csv-export -m 0 -n 50',
+ created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch())
+);
+
+CREATE TABLE IF NOT EXISTS similarity_requests (
+ activity INTEGER NOT NULL, request TEXT NOT NULL, run INTEGER NOT NULL REFERENCES similarity_runs(id) ON DELETE CASCADE,
+ PRIMARY KEY(activity,request)
+);
+
+CREATE TABLE IF NOT EXISTS similarity_dirty (
+ activity INTEGER PRIMARY KEY REFERENCES activities(id) ON DELETE CASCADE, changed INTEGER NOT NULL DEFAULT(unixepoch())
+);
+
+CREATE TABLE IF NOT EXISTS similarity_templates (
+ activity INTEGER NOT NULL REFERENCES activities(id) ON DELETE CASCADE, problem TEXT NOT NULL, language TEXT NOT NULL,
+ template TEXT NOT NULL, PRIMARY KEY(activity,problem,language)
+);
+
+CREATE TABLE IF NOT EXISTS similarity_groups (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL REFERENCES similarity_runs(id) ON DELETE CASCADE,
+ problem TEXT NOT NULL, problem_version INTEGER NOT NULL, language TEXT NOT NULL, fingerprint TEXT NOT NULL,
+ template TEXT NOT NULL, template_hash TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+ selected INTEGER NOT NULL, parsed INTEGER NOT NULL DEFAULT 0, UNIQUE(run,problem,language)
+);
+
+CREATE TABLE IF NOT EXISTS similarity_samples (
+ gid INTEGER NOT NULL REFERENCES similarity_groups(id) ON DELETE CASCADE,
+ token TEXT NOT NULL, subject TEXT NOT NULL, label TEXT NOT NULL, submission INTEGER NOT NULL,
+ revision INTEGER NOT NULL, hash TEXT NOT NULL, failure TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(gid,token), UNIQUE(gid,subject)
+);
+
+CREATE TABLE IF NOT EXISTS similarity_pairs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, gid INTEGER NOT NULL REFERENCES similarity_groups(id) ON DELETE CASCADE,
+ a TEXT NOT NULL,b TEXT NOT NULL,avg REAL NOT NULL,max REAL NOT NULL,first REAL NOT NULL,second REAL NOT NULL,
+ matches TEXT NOT NULL, detail_state TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+ note TEXT NOT NULL DEFAULT '', reviewer TEXT NOT NULL DEFAULT '', reviewed INTEGER NOT NULL DEFAULT 0,
+ CHECK(a<b), UNIQUE(gid,a,b),
+ FOREIGN KEY(gid,a) REFERENCES similarity_samples(gid,token), FOREIGN KEY(gid,b) REFERENCES similarity_samples(gid,token)
+);
+
+CREATE TABLE IF NOT EXISTS similarity_reviews (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, pair INTEGER NOT NULL REFERENCES similarity_pairs(id) ON DELETE CASCADE,
+ actor TEXT NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL, created INTEGER NOT NULL DEFAULT(unixepoch())
+);
+
+CREATE TABLE IF NOT EXISTS contribution_cutover (
+ id INTEGER PRIMARY KEY CHECK(id=1), created INTEGER NOT NULL DEFAULT(unixepoch())
+);
+
+CREATE TABLE IF NOT EXISTS contribution_request (
+ reader INTEGER NOT NULL, request_id TEXT NOT NULL, post INTEGER NOT NULL,
+ direction INTEGER NOT NULL CHECK(direction BETWEEN -1 AND 1), response TEXT,
+ PRIMARY KEY(reader,request_id)
+);
+
+CREATE TABLE IF NOT EXISTS contribution_event (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER NOT NULL DEFAULT(unixepoch()),
+ kind TEXT NOT NULL, reader INTEGER NOT NULL, uid INTEGER NOT NULL,
+ post INTEGER NOT NULL, root INTEGER NOT NULL, problem TEXT NOT NULL,
+ before_vote INTEGER NOT NULL, after_vote INTEGER NOT NULL, visible INTEGER NOT NULL,
+ request_id TEXT, actor INTEGER, reason TEXT, revision INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS contribution_recognition (
+ reader INTEGER NOT NULL, post INTEGER NOT NULL, uid INTEGER NOT NULL,
+ first_event INTEGER NOT NULL, day TEXT, month TEXT,
+ invalid INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(post,reader), CHECK((day IS NULL)=(month IS NULL))
+);
+
+CREATE TABLE IF NOT EXISTS contribution_legacy (
+ post INTEGER NOT NULL, reader INTEGER NOT NULL, uid INTEGER NOT NULL, direction INTEGER NOT NULL,
+ PRIMARY KEY(post,reader)
+);
+
+CREATE TABLE IF NOT EXISTS contribution_dirty (
+ uid INTEGER NOT NULL, month TEXT NOT NULL, PRIMARY KEY(uid,month)
+);
+
+CREATE TABLE IF NOT EXISTS contribution_day (
+ uid INTEGER NOT NULL, day TEXT NOT NULL, reader INTEGER NOT NULL,
+ reserved INTEGER NOT NULL, active INTEGER NOT NULL, PRIMARY KEY(uid,day,reader)
+);
+
+CREATE TABLE IF NOT EXISTS contribution_author_day (
+ uid INTEGER NOT NULL, day TEXT NOT NULL, points INTEGER NOT NULL, PRIMARY KEY(uid,day)
+);
+
+CREATE TABLE IF NOT EXISTS contribution_month (
+ uid INTEGER NOT NULL, month TEXT NOT NULL, points INTEGER NOT NULL, PRIMARY KEY(uid,month)
+);
+
+CREATE TABLE IF NOT EXISTS contribution_total (
+ uid INTEGER PRIMARY KEY, points INTEGER NOT NULL, legacy INTEGER NOT NULL, likes INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS contribution_history (
+ uid INTEGER NOT NULL, release INTEGER NOT NULL, points INTEGER NOT NULL,
+ legacy INTEGER NOT NULL, likes INTEGER NOT NULL, watermark INTEGER NOT NULL,
+ PRIMARY KEY(uid,release)
+);
+
+CREATE TABLE IF NOT EXISTS contribution_month_history (
+ uid INTEGER NOT NULL, month TEXT NOT NULL, release INTEGER NOT NULL, points INTEGER NOT NULL,
+ PRIMARY KEY(uid,month,release)
+);
+
 -- Indexes and triggers
 
 CREATE UNIQUE INDEX IF NOT EXISTS emails ON users(lower(email)) WHERE email<>'';
@@ -357,4 +548,319 @@ BEGIN
  (SELECT id FROM users WHERE contest_id=NEW.id);
 END;
 
-PRAGMA user_version=24;
+-- v25 views, indexes, initialization and triggers
+
+-- Views
+
+CREATE VIEW IF NOT EXISTS contribution_chain AS
+ SELECT p.id post,p.uid,coalesce(t.id,a.id,p.id) root,
+        coalesce(t.problem,a.problem,p.problem) problem,
+        p.published AND p.targeted=0 AND p.recipient IS NULL
+        AND (p.problem='' OR EXISTS(SELECT 1 FROM problems WHERE id=p.problem AND public))
+        AND (a.id IS NULL OR (a.published AND a.targeted=0 AND a.recipient IS NULL
+          AND (a.problem='' OR EXISTS(SELECT 1 FROM problems WHERE id=a.problem AND public))))
+        AND (t.id IS NULL OR (t.published AND t.targeted=0 AND t.recipient IS NULL
+          AND (t.problem='' OR EXISTS(SELECT 1 FROM problems WHERE id=t.problem AND public))))
+        AND ((p.kind='discuss' AND p.parent IS NULL)
+          OR (p.kind='answer' AND a.kind='discuss' AND a.parent IS NULL)
+          OR (p.kind='comment' AND a.kind='answer' AND t.kind='discuss' AND t.parent IS NULL)) visible
+ FROM posts p LEFT JOIN posts a ON a.id=p.parent LEFT JOIN posts t ON t.id=a.parent;
+
+CREATE VIEW IF NOT EXISTS contribution_change AS
+ SELECT post,reader,before_vote,after_vote FROM contribution_event WHERE 0;
+
+CREATE VIEW IF NOT EXISTS contribution_affected AS
+ SELECT c.post,c.uid,c.root,c.problem,c.visible,r.reader,coalesce(v.direction,0) direction
+ FROM contribution_chain c JOIN contribution_recognition r ON r.post=c.post
+ LEFT JOIN votes v ON v.post=r.post AND v.uid=r.reader
+ UNION ALL
+ SELECT c.post,c.uid,c.root,c.problem,c.visible,l.reader,coalesce(v.direction,0)
+ FROM contribution_chain c JOIN contribution_legacy l ON l.post=c.post
+ LEFT JOIN votes v ON v.post=l.post AND v.uid=l.reader
+ WHERE NOT EXISTS(SELECT 1 FROM contribution_recognition r WHERE r.post=l.post AND r.reader=l.reader);
+
+-- Indexes
+
+CREATE INDEX IF NOT EXISTS score_activity ON score_event(activity,kind,at);
+
+CREATE INDEX IF NOT EXISTS score_subject ON score_event(uid,id);
+
+CREATE INDEX IF NOT EXISTS score_release_users ON rating_state(release,uid);
+
+CREATE INDEX IF NOT EXISTS rating_order ON rating_current(points DESC,uid);
+
+CREATE INDEX IF NOT EXISTS rating_person ON contest_rating_result(uid,release);
+
+CREATE INDEX IF NOT EXISTS sim_history ON similarity_runs(activity,problem,id);
+
+CREATE INDEX IF NOT EXISTS sim_queue ON similarity_runs(state,id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS sim_active ON similarity_runs(activity,problem)
+ WHERE state IN ('waiting','queued','running');
+
+CREATE INDEX IF NOT EXISTS sim_scores ON similarity_pairs(gid,avg DESC,id);
+
+CREATE INDEX IF NOT EXISTS sim_details ON similarity_pairs(detail_state,id) WHERE detail_state IN ('queued','running');
+
+CREATE UNIQUE INDEX IF NOT EXISTS contribution_pending ON contribution_request(reader,post) WHERE response IS NULL;
+
+CREATE INDEX IF NOT EXISTS contribution_source ON contribution_event(post,reader,id);
+
+CREATE INDEX IF NOT EXISTS contribution_author ON contribution_event(uid,id);
+
+CREATE INDEX IF NOT EXISTS contribution_calendar ON contribution_recognition(uid,month,first_event);
+
+CREATE UNIQUE INDEX IF NOT EXISTS contribution_first ON contribution_recognition(first_event);
+
+CREATE INDEX IF NOT EXISTS contribution_pair ON contribution_recognition(reader,uid,month,day);
+
+CREATE INDEX IF NOT EXISTS contribution_old_author ON contribution_legacy(uid);
+
+CREATE INDEX IF NOT EXISTS contribution_reader_day ON contribution_day(reader,uid,day);
+
+CREATE INDEX IF NOT EXISTS contribution_month_rank ON contribution_month(month,points DESC,uid);
+
+CREATE INDEX IF NOT EXISTS contribution_total_rank ON contribution_total(points DESC,uid);
+
+CREATE INDEX IF NOT EXISTS contribution_problem_posts ON posts(problem,id);
+
+-- One-time idempotent baseline initialization (before v25 triggers)
+
+INSERT OR IGNORE INTO score_job(id,opening) SELECT 1,coalesce(max(id),0) FROM submissions;
+
+INSERT INTO score_event(kind) SELECT 'opening' WHERE NOT EXISTS(SELECT 1 FROM score_event);
+
+INSERT OR IGNORE INTO problem_family(problem,family,difficulty)
+ SELECT id,id,CASE difficulty WHEN 1 THEN 800 WHEN 2 THEN 1200 WHEN 3 THEN 1600 WHEN 4 THEN 2000 WHEN 5 THEN 2600 ELSE 0 END FROM problems;
+
+INSERT INTO contribution_legacy(post,reader,uid,direction)
+ SELECT v.post,v.uid,p.uid,v.direction FROM votes v JOIN posts p ON p.id=v.post
+ WHERE NOT EXISTS(SELECT 1 FROM contribution_cutover);
+
+INSERT INTO contribution_event(kind,reader,uid,post,root,problem,before_vote,after_vote,visible)
+ SELECT 'legacy',l.reader,l.uid,l.post,c.root,c.problem,0,l.direction,c.visible
+ FROM contribution_legacy l JOIN contribution_chain c ON c.post=l.post
+ WHERE NOT EXISTS(SELECT 1 FROM contribution_cutover);
+
+INSERT INTO contribution_recognition(reader,post,uid,first_event)
+ SELECT reader,post,uid,id FROM contribution_event WHERE kind='legacy' AND after_vote=1
+ AND NOT EXISTS(SELECT 1 FROM contribution_cutover);
+
+INSERT INTO score_event(kind,uid)
+ SELECT 'vote',0 WHERE NOT EXISTS(SELECT 1 FROM contribution_cutover) AND EXISTS(SELECT 1 FROM contribution_legacy);
+
+INSERT OR IGNORE INTO contribution_cutover(id) VALUES(1);
+
+-- Triggers
+
+CREATE TRIGGER IF NOT EXISTS score_problem AFTER INSERT ON problems BEGIN
+ INSERT OR IGNORE INTO problem_family(problem,family,difficulty) VALUES(NEW.id,NEW.id,
+ CASE NEW.difficulty WHEN 1 THEN 800 WHEN 2 THEN 1200 WHEN 3 THEN 1600 WHEN 4 THEN 2000 WHEN 5 THEN 2600 ELSE 0 END);
+END;
+
+CREATE TRIGGER IF NOT EXISTS score_visibility AFTER UPDATE OF public ON problems WHEN OLD.public<>NEW.public BEGIN
+ UPDATE problem_family SET visible_since=unixepoch() WHERE problem=NEW.id AND NEW.public;
+ INSERT INTO score_event(kind,facts) VALUES('visibility',json_object('problem',NEW.id,'public',NEW.public));
+END;
+
+CREATE TRIGGER IF NOT EXISTS score_person AFTER UPDATE OF contest_id,account_type ON users
+ WHEN NEW.contest_id<>OLD.contest_id OR NEW.account_type<>OLD.account_type BEGIN
+ INSERT INTO score_event(kind,uid) VALUES('identity',NEW.id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS score_new AFTER INSERT ON submissions WHEN NEW.status='Accepted' OR NEW.activity IS NOT NULL BEGIN
+ INSERT INTO score_event(kind,uid,activity,source,revision,facts) VALUES('submit',NEW.uid,coalesce(NEW.activity,0),NEW.id,NEW.revision,json_object('status',NEW.status,'problem',NEW.problem));
+END;
+
+CREATE TRIGGER IF NOT EXISTS score_change AFTER UPDATE OF status,uid,revision,score,activity,contest_uid,contest_team ON submissions
+ WHEN (OLD.status='Accepted' OR NEW.status='Accepted' OR NEW.activity IS NOT NULL OR OLD.activity IS NOT NULL)
+ AND (OLD.status<>NEW.status OR OLD.uid<>NEW.uid OR OLD.revision<>NEW.revision OR OLD.score<>NEW.score OR OLD.activity IS NOT NEW.activity OR OLD.contest_uid IS NOT NEW.contest_uid OR OLD.contest_team IS NOT NEW.contest_team) BEGIN
+ INSERT INTO score_event(kind,uid,activity,source,revision,facts) VALUES('revision',NEW.uid,coalesce(NEW.activity,OLD.activity,0),NEW.id,NEW.revision,json_object('old',OLD.status,'status',NEW.status,'problem',NEW.problem,'score',NEW.score));
+ INSERT INTO score_event(kind,uid,source) SELECT 'revision',OLD.uid,NEW.id WHERE OLD.uid<>NEW.uid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS score_delete BEFORE DELETE ON submissions BEGIN
+ INSERT INTO score_event(kind,uid,activity,source,revision) VALUES('delete',OLD.uid,coalesce(OLD.activity,0),OLD.id,OLD.revision);
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_reschedule AFTER UPDATE OF start,end,auto_similarity ON activities
+WHEN NEW.kind='contest'
+BEGIN
+ UPDATE similarity_runs SET stale=1,state=CASE WHEN state IN ('waiting','queued','running') THEN 'cancelled' ELSE state END,
+ reason='比赛时间已变更',updated=unixepoch()
+ WHERE activity=NEW.id AND (start<>NEW.start OR end<>NEW.end);
+ UPDATE similarity_runs SET state='cancelled',reason='自动查重已关闭',updated=unixepoch()
+ WHERE activity=NEW.id AND NEW.auto_similarity=0 AND manual=0 AND state IN ('waiting','queued');
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_dirty_submissions_0 AFTER INSERT ON submissions
+BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT NEW.activity WHERE EXISTS(SELECT 1 FROM similarity_runs WHERE activity=NEW.activity)
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_dirty_items_0 AFTER INSERT ON items
+BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT NEW.activity WHERE EXISTS(SELECT 1 FROM similarity_runs WHERE activity=NEW.activity)
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_dirty_similarity_templates_0 AFTER INSERT ON similarity_templates
+BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT NEW.activity WHERE EXISTS(SELECT 1 FROM similarity_runs WHERE activity=NEW.activity)
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_dirty_submissions_1 AFTER UPDATE OF status,revision,code,contest_uid,contest_team,uid,language,score,created,activity,problem ON submissions
+BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT NEW.activity WHERE EXISTS(SELECT 1 FROM similarity_runs WHERE activity=NEW.activity)
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+ INSERT INTO similarity_dirty(activity) SELECT OLD.activity WHERE EXISTS(SELECT 1 FROM similarity_runs WHERE activity=OLD.activity)
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_dirty_items_1 AFTER UPDATE ON items
+BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT NEW.activity WHERE EXISTS(SELECT 1 FROM similarity_runs WHERE activity=NEW.activity)
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+ INSERT INTO similarity_dirty(activity) SELECT OLD.activity WHERE EXISTS(SELECT 1 FROM similarity_runs WHERE activity=OLD.activity)
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_dirty_similarity_templates_1 AFTER UPDATE ON similarity_templates
+BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT NEW.activity WHERE EXISTS(SELECT 1 FROM similarity_runs WHERE activity=NEW.activity)
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+ INSERT INTO similarity_dirty(activity) SELECT OLD.activity WHERE EXISTS(SELECT 1 FROM similarity_runs WHERE activity=OLD.activity)
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_dirty_submissions_2 AFTER DELETE ON submissions
+BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT OLD.activity WHERE EXISTS(SELECT 1 FROM similarity_runs WHERE activity=OLD.activity)
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_dirty_items_2 AFTER DELETE ON items
+BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT OLD.activity WHERE EXISTS(SELECT 1 FROM similarity_runs WHERE activity=OLD.activity)
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_dirty_similarity_templates_2 AFTER DELETE ON similarity_templates
+BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT OLD.activity WHERE EXISTS(SELECT 1 FROM similarity_runs WHERE activity=OLD.activity)
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS score_grade AFTER UPDATE OF difficulty ON problems WHEN NEW.difficulty<>OLD.difficulty BEGIN
+ INSERT INTO score_event(kind,facts) VALUES('grade',json_object('problem',NEW.id,'grade',NEW.difficulty));
+END;
+
+CREATE TRIGGER IF NOT EXISTS score_contest_visibility AFTER UPDATE OF public,rank_private,restricted,access_mode ON activities
+ WHEN NEW.kind='contest' AND NEW.end<=unixepoch() AND (OLD.public<>NEW.public OR OLD.rank_private<>NEW.rank_private OR OLD.restricted<>NEW.restricted OR OLD.access_mode<>NEW.access_mode)
+BEGIN
+ INSERT INTO score_event(kind,activity) VALUES('visibility',NEW.id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS score_policy_delete BEFORE DELETE ON contest_rating_policy BEGIN
+ INSERT INTO score_event(kind,activity) VALUES('withdraw',OLD.activity);
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_version_change AFTER UPDATE OF updated ON problems WHEN NEW.updated<>OLD.updated BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT DISTINCT r.activity FROM similarity_runs r JOIN items i ON i.activity=r.activity WHERE i.problem=NEW.id
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_team_account_members_INSERT AFTER INSERT ON team_account_members
+BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT DISTINCT r.activity FROM similarity_runs r JOIN users u ON u.contest_id=r.activity WHERE u.id=NEW.team_uid
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_team_account_members_DELETE AFTER DELETE ON team_account_members
+BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT DISTINCT r.activity FROM similarity_runs r JOIN users u ON u.contest_id=r.activity WHERE u.id=OLD.team_uid
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_contest_rating_binding_INSERT AFTER INSERT ON contest_rating_binding
+BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT DISTINCT r.activity FROM similarity_runs r JOIN users u ON u.contest_id=r.activity WHERE u.id=NEW.account
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS sim_contest_rating_binding_DELETE AFTER DELETE ON contest_rating_binding
+BEGIN
+ INSERT INTO similarity_dirty(activity) SELECT DISTINCT r.activity FROM similarity_runs r JOIN users u ON u.contest_id=r.activity WHERE u.id=OLD.account
+ ON CONFLICT(activity) DO UPDATE SET changed=unixepoch();
+END;
+
+CREATE TRIGGER IF NOT EXISTS contribution_record AFTER INSERT ON contribution_event
+BEGIN
+ INSERT INTO contribution_recognition(reader,post,uid,first_event,day,month)
+ SELECT NEW.reader,NEW.post,NEW.uid,NEW.id,date(NEW.created,'unixepoch','+8 hours'),
+        strftime('%Y-%m',NEW.created,'unixepoch','+8 hours')
+ WHERE NEW.kind='vote' AND NEW.visible AND NEW.after_vote=1 AND NEW.reader<>NEW.uid
+ AND (SELECT count(*) FROM users WHERE id IN (NEW.reader,NEW.uid)
+       AND account_type='personal' AND contest_id=0 AND state='active')=2
+ ON CONFLICT(post,reader) DO NOTHING;
+
+ INSERT INTO contribution_dirty(uid,month)
+ SELECT uid,coalesce(month,'') FROM contribution_recognition WHERE post=NEW.post AND reader=NEW.reader
+ ON CONFLICT DO NOTHING;
+ INSERT INTO score_event(kind,uid)
+ SELECT 'vote',NEW.uid WHERE EXISTS(SELECT 1 FROM contribution_recognition WHERE post=NEW.post AND reader=NEW.reader)
+ OR EXISTS(SELECT 1 FROM contribution_legacy WHERE post=NEW.post AND reader=NEW.reader);
+END;
+
+CREATE TRIGGER IF NOT EXISTS contribution_append INSTEAD OF INSERT ON contribution_change
+BEGIN
+ INSERT INTO contribution_event(kind,reader,uid,post,root,problem,before_vote,after_vote,visible,request_id)
+ SELECT 'vote',NEW.reader,c.uid,c.post,c.root,c.problem,NEW.before_vote,NEW.after_vote,c.visible,
+   (SELECT request_id FROM contribution_request WHERE reader=NEW.reader AND post=NEW.post AND response IS NULL)
+ FROM contribution_chain c WHERE c.post=NEW.post;
+END;
+
+CREATE TRIGGER IF NOT EXISTS contribution_insert AFTER INSERT ON votes
+BEGIN
+ INSERT INTO contribution_change VALUES(NEW.post,NEW.uid,0,NEW.direction);
+END;
+
+CREATE TRIGGER IF NOT EXISTS contribution_update AFTER UPDATE OF direction ON votes WHEN NEW.direction<>OLD.direction
+BEGIN
+ INSERT INTO contribution_change VALUES(NEW.post,NEW.uid,OLD.direction,NEW.direction);
+END;
+
+CREATE TRIGGER IF NOT EXISTS contribution_delete AFTER DELETE ON votes
+BEGIN
+ INSERT INTO contribution_change VALUES(OLD.post,OLD.uid,OLD.direction,0);
+END;
+
+CREATE TRIGGER IF NOT EXISTS contribution_before_delete BEFORE DELETE ON posts
+BEGIN
+ INSERT INTO contribution_event(kind,reader,uid,post,root,problem,before_vote,after_vote,visible)
+ SELECT 'delete',reader,uid,post,root,problem,direction,0,0 FROM contribution_affected
+ WHERE (post=OLD.id OR post IN (SELECT id FROM posts WHERE parent=OLD.id) OR root=OLD.id)
+ AND EXISTS(SELECT 1 FROM posts WHERE id=OLD.id AND (parent IS NULL OR parent IN (SELECT id FROM posts)))
+ AND NOT EXISTS(SELECT 1 FROM contribution_event e WHERE e.post=contribution_affected.post
+  AND e.reader=contribution_affected.reader AND e.kind='delete');
+END;
+
+CREATE TRIGGER IF NOT EXISTS contribution_visibility AFTER UPDATE OF published,problem,targeted,recipient ON posts
+ WHEN NEW.published<>OLD.published OR NEW.problem<>OLD.problem OR NEW.targeted<>OLD.targeted OR NEW.recipient IS NOT OLD.recipient
+BEGIN
+ INSERT INTO contribution_event(kind,reader,uid,post,root,problem,before_vote,after_vote,visible)
+ SELECT 'visibility',reader,uid,post,root,problem,direction,direction,visible FROM contribution_affected
+ WHERE post=NEW.id OR post IN (SELECT id FROM posts WHERE parent=NEW.id) OR root=NEW.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS contribution_problem AFTER UPDATE OF public ON problems WHEN NEW.public<>OLD.public
+BEGIN
+ INSERT INTO contribution_event(kind,reader,uid,post,root,problem,before_vote,after_vote,visible)
+ SELECT 'problem',reader,uid,post,root,problem,direction,direction,visible FROM contribution_affected
+ WHERE problem=NEW.id OR post IN (SELECT id FROM posts WHERE problem=NEW.id)
+ OR post IN (SELECT p.id FROM posts p JOIN posts a ON a.id=p.parent WHERE a.problem=NEW.id);
+END;
+
+PRAGMA user_version=25;

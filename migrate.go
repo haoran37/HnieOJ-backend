@@ -9,7 +9,7 @@ import (
 //go:embed schema.sql
 var schema string
 
-const schemaVersion = 24
+const schemaVersion = 25
 
 func migrate(db *sql.DB) error {
 	return transaction(db, func(tx *sql.Tx) error {

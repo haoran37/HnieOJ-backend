@@ -10,7 +10,24 @@
 
 单进程缓存站点配置 5 秒，后台保存后立即失效。带版本哈希的构建资源可缓存一年，页面入口和公开头像、公开题面图片重新验证后复用。受限图片和业务 JSON 禁止缓存。部署时请同时替换前端和后端。
 
-## Linux 部署
+## 一键部署（发布 GitHub Release 后）
+
+在前后端仓库推送相同版本标签（例如 `v0.1.0`）并由 CI 生成 Release 资产后，可在目标 **Ubuntu 24.04 x86-64** 主机上使用 `deploy/quick-install.sh` 一键下载、校验 SHA-256 并完成安装或升级（保留已有 `data/` 与 `site.env`）：
+
+```sh
+# 在线安装指定版本（含语言工具链）
+sudo bash deploy/quick-install.sh --version v0.1.0
+
+# 同时初始化站内 JPlag 查重沙箱
+sudo bash deploy/quick-install.sh --version v0.1.0 --with-jplag
+
+# 离线/压测目录预演（不访问外网，需含 hnieoj-linux-amd64.tar.gz、hnieoj-web.tar.gz 与校验文件）
+sudo bash deploy/quick-install.sh --offline-dir /path/to/release-artifacts --skip-toolchain
+```
+
+可选参数包括 `--addr <host:port>`（写入 `site.env` 的 `OJ_ADDR`）、`--mirror <url-prefix>`（GitHub 下载加速前缀）与 `--help`。脚本默认安装至 `/opt/hnieoj`，并在升级前将旧程序与旧 `web/` 备份至 `/opt/hnieoj/.backup-<时间戳>/`。
+
+## Linux 手动部署
 
 在 Ubuntu 24.04 x86-64、systemd 和 cgroup v2 环境做过联调。目标机器需能启动 go-judge 沙箱并安装对应语言工具链。在构建机的后端目录生成 Linux 可执行文件。
 
@@ -32,6 +49,8 @@ curl -fsS http://127.0.0.1:8800/api/stats
 
 判题机只监听 `127.0.0.1:5050`。systemd 监听受限控制目录，仅处理启动、重启和停止。HTTP 进程以普通用户运行。控制脚本只安装预设版本，通过独立摘要校验后替换 root 持有的程序。升级时须同步部署后端与 `deploy/judge-control.sh`。控制脚本在 systemctl 成功后将请求重命名为同名 .ok 文件，后端还会核验实际运行版本。上游更新时同步调整 `internal/judge/versions.go` 和 `deploy/judge-control.sh` 的版本与摘要，再在测试机验证。`deploy/mount.yaml` 源自上游 Linux 挂载配置，补充 Java 17 所需的只读目录。
 
+站内赛后查重按[单独的沙箱部署说明](jplag-sandbox.md)配置，保留公共 Bubblewrap 和全局用户命名空间限制。
+
 在容器中，下载校验通过只代表判题机程序可用。若启动提示 cgroup 文件系统只读，需由平台提供可委派的资源组。如果创建沙箱时报 `operation not permitted`，还需平台支持创建隔离命名空间。应用内更换版本无法补齐这些权限。可将 go-judge 部署在支持隔离的独立 Linux 主机，通过受保护的内网或隧道接入，在后端配置 `OJ_JUDGE_ADDR` 和对应的 `OJ_JUDGE_TOKEN` 后重启服务。不要关闭隔离或直接在应用进程中运行提交代码。
 
 如需调整地址，在 `/opt/hnieoj/site.env` 写入相应环境变量后执行 `systemctl restart hnieoj`。面向实际用户时，在本机前置 HTTPS 反向代理，仅将 HTTP 站点转发给代理，启用 `OJ_HTTPS=1`，不要公开 5050。可用 `journalctl -u hnieoj -u hnieoj-judge -u hnieoj-control` 排查服务问题。
@@ -49,7 +68,7 @@ curl -fsS http://127.0.0.1:8800/api/stats
 
 ## 数据库
 
-后端只使用一份建库脚本 `schema.sql`。新实例启动时直接建立完整的 SQLite 结构，数据库版本为 24。已有开发库请先备份，再由程序启动时自动识别和升级。不要对旧库手动执行建库脚本，以免跳过数据转换。详见 [迁移说明](../MIGRATION.md)。
+后端只使用一份规整后的建库脚本 `schema.sql`。新实例启动时直接建立完整的 SQLite 结构，数据库版本为 25（包含统一评分、社区贡献与赛后查重表结构、视图、索引、幂等初始化与触发器）。已有开发库请先备份，再由程序启动时自动识别和升级。不要对旧库手动执行建库脚本，以免跳过数据转换。详见 [迁移说明](../MIGRATION.md)。
 
 ## 验证与维护
 

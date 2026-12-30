@@ -146,8 +146,8 @@ func openAppWith(dir string, opener func(driverName, dataSourceName string) (*sq
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, "oj.db")
-	readConns := int(number(env("OJ_DB_READ_CONNS", "4")))
-	if readConns < 1 {
+	readConns, parseErr := strconv.Atoi(env("OJ_DB_READ_CONNS", "4"))
+	if parseErr != nil || readConns < 1 {
 		readConns = 1
 	}
 	cacheKB := number(env("OJ_DB_CACHE_KB", "65536"))

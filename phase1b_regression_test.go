@@ -260,3 +260,23 @@ func indexStr(s, sub string) int {
 	}
 	return -1
 }
+
+func TestReadPoolSizeBounds(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  int
+	}{
+		{"3", 3}, {"0", 1}, {"-2", 1}, {"bad", 1}, {"18446744073709551619", 1},
+	} {
+		t.Setenv("OJ_DB_READ_CONNS", tc.input)
+		a, err := openApp(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := a.readDB.Stats().MaxOpenConnections
+		a.closeDB()
+		if got != tc.want {
+			t.Errorf("read pool size for %q: got %d, want %d", tc.input, got, tc.want)
+		}
+	}
+}

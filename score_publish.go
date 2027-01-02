@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
+	"maps"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -322,23 +325,164 @@ func scorePlanFor(db *sql.DB) (p scorePlan, err error) {
 
 var scoreConflict = errors.New("评分输入已变化，等待重新计算")
 
-func (p scorePlan) validate(tx *sql.Tx) error {
+// Only grade (ignored by replay) and positive-author votes can follow
+// the plan. Staging never reads contribution inputs. At publication,
+// absorb the entire tail if any author would otherwise read past the cut.
+func (p *scorePlan) validate(tx *sql.Tx, final bool) error {
 	var ok bool
-	if err := tx.QueryRow("SELECT current=? AND (SELECT max(id) FROM score_event)=? FROM score_job", p.Current, p.Watermark).Scan(&ok); err != nil {
+	if err := tx.QueryRow(`SELECT current=? AND opening=? AND ? > current
+		AND NOT EXISTS(SELECT 1 FROM score_release WHERE id>current)
+ AND EXISTS(SELECT 1 FROM score_event WHERE id=?)
+		FROM score_job WHERE id=1`, p.Current, p.Opening, p.Watermark, p.Watermark).Scan(&ok); err != nil {
 		return err
 	}
 	if !ok {
 		return scoreConflict
 	}
+	rows, err := tx.Query("SELECT id,kind,uid FROM score_event WHERE id>? ORDER BY id", p.Watermark)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var end int64
+	var absorb bool
+	var tail map[int64]bool
+	for rows.Next() {
+		var kind string
+		var uid int64
+		if err := rows.Scan(&end, &kind, &uid); err != nil {
+			return err
+		}
+		if kind == "grade" {
+			continue
+		}
+		if kind != "vote" || uid <= 0 {
+			return scoreConflict
+		}
+		if final {
+			absorb = absorb || p.AllVotes || p.Authors[uid]
+			if !p.AllVotes {
+				if tail == nil {
+					tail = make(map[int64]bool)
+				}
+				tail[uid] = true
+			}
+		}
+	}
+	if err := rows.Err(); err != nil || !absorb {
+		return err
+	}
+	if !p.AllVotes {
+		maps.Copy(tail, p.Authors)
+		p.Authors = tail
+	}
+	// Verify each user's bundle before moving children and then state.
+	if len(p.Users) > 0 {
+		counts := make(map[int64][3]int, len(p.Users))
+		var totals [3]int64
+		for uid := range p.Users {
+			b := p.book(uid)
+			counts[uid] = [3]int{len(b.Solved), len(b.Steps), len(b.Results)}
+			for i, n := range counts[uid] {
+				totals[i] += int64(n)
+			}
+		}
+		var valid bool
+		if err := tx.QueryRow(`SELECT NOT EXISTS(
+        SELECT 1 FROM json_each(?) j WHERE
+        NOT EXISTS(SELECT 1 FROM rating_state WHERE uid=CAST(j.key AS INTEGER) AND release=?)
+        OR (SELECT count(*) FROM practice_first WHERE uid=CAST(j.key AS INTEGER) AND release=?)<>json_extract(j.value,'$[0]')
+        OR (SELECT count(*) FROM rating_history WHERE uid=CAST(j.key AS INTEGER) AND release=?)<>json_extract(j.value,'$[1]')
+        OR (SELECT count(*) FROM contest_rating_result WHERE uid=CAST(j.key AS INTEGER) AND release=?)<>json_extract(j.value,'$[2]'))`,
+			encode(counts), p.Watermark, p.Watermark, p.Watermark, p.Watermark).Scan(&valid); err != nil {
+			return err
+		}
+		if !valid {
+			return scoreConflict
+		}
+		for i, table := range scoreChildren {
+			res, err := tx.Exec("UPDATE "+table+" SET release=? WHERE release=? AND uid IN (SELECT uid FROM rating_state WHERE release=?)", end, p.Watermark, p.Watermark)
+			if err := scoreRows(totals[i], res, err); err != nil {
+				return err
+			}
+		}
+		res, err := tx.Exec("UPDATE rating_state SET release=? WHERE release=?", end, p.Watermark)
+		if err := scoreRows(int64(len(p.Users)), res, err); err != nil {
+			return err
+		}
+	}
+	p.Watermark = end
 	return nil
 }
-func (p scorePlan) stage(tx *sql.Tx, uid int64) error {
-	b := p.Books[uid]
-	if b == nil {
-		b = &scoreBook{ratingState: initialRating()}
+
+func scoreRows(want int64, res sql.Result, err error) error {
+	if err != nil {
+		return err
 	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != want {
+		return scoreConflict
+	}
+	return nil
+}
+
+var scoreChildren = [...]string{"practice_first", "rating_history", "contest_rating_result"}
+
+func (p scorePlan) book(uid int64) *scoreBook {
+	if b := p.Books[uid]; b != nil {
+		return b
+	}
+	return &scoreBook{ratingState: initialRating()}
+}
+
+// Serialize retries under M1's single-worker contract. Each committed stage
+// writes state and children together. validate rejects any published id above
+// current, so a future state key identifies an abandoned bundle before staging.
+var scorePublisher sync.Mutex
+
+func (p scorePlan) discardStaging(db *sql.DB) error {
+	for {
+		var n int
+		err := transaction(db, func(tx *sql.Tx) error {
+			if err := p.validate(tx, false); err != nil {
+				return err
+			}
+			keys, err := list(tx, func(s scanner) ([2]int64, error) {
+				var k [2]int64
+				err := s.Scan(&k[0], &k[1])
+				return k, err
+			}, `SELECT uid,release FROM rating_state WHERE release>? AND release<=(SELECT max(id) FROM score_event)
+               ORDER BY release,uid LIMIT 40`, p.Current)
+			if err != nil {
+				return err
+			}
+			n = len(keys)
+			for _, k := range keys {
+				for _, table := range scoreChildren {
+					if _, err := tx.Exec("DELETE FROM "+table+" WHERE uid=? AND release=?", k[0], k[1]); err != nil {
+						return err
+					}
+				}
+				res, err := tx.Exec("DELETE FROM rating_state WHERE uid=? AND release=?", k[0], k[1])
+				if err := scoreRows(1, res, err); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil || n < 40 {
+			return err
+		}
+	}
+}
+
+func (p scorePlan) stage(tx *sql.Tx, uid int64) error {
+	b := p.book(uid)
 	rev := p.Watermark
-	for _, table := range []string{"practice_first", "rating_history", "contest_rating_result"} {
+	for _, table := range scoreChildren {
 		if _, err := tx.Exec("DELETE FROM "+table+" WHERE uid=? AND release=?", uid, rev); err != nil {
 			return err
 		}
@@ -367,13 +511,18 @@ func (p scorePlan) publish(db *sql.DB) error {
 	if p.Watermark == p.Previous {
 		return nil
 	}
+	scorePublisher.Lock()
+	defer scorePublisher.Unlock()
+	if err := p.discardStaging(db); err != nil {
+		return err
+	}
 	ids := make([]int64, 0, len(p.Users))
 	for uid := range p.Users {
 		ids = append(ids, uid)
 	}
 	for chunk := range slices.Chunk(ids, 40) {
 		if err := transaction(db, func(tx *sql.Tx) error {
-			if err := p.validate(tx); err != nil {
+			if err := p.validate(tx, false); err != nil {
 				return err
 			}
 			for _, id := range chunk {
@@ -387,27 +536,25 @@ func (p scorePlan) publish(db *sql.DB) error {
 		}
 	}
 	return transaction(db, func(tx *sql.Tx) error {
-		if err := p.validate(tx); err != nil {
+		if err := p.validate(tx, true); err != nil {
 			return err
 		}
 		rev := p.Watermark
-		if _, err := tx.Exec("INSERT INTO score_release(id,watermark,people,reason) VALUES(?,?,?,?)", rev, rev, len(ids), p.Reason); err != nil {
+		res, err := tx.Exec("INSERT INTO score_release(id,watermark,people,reason) VALUES(?,?,?,?)", rev, rev, len(ids), p.Reason)
+		if err = scoreRows(1, res, err); err != nil {
 			return err
 		}
-		res, err := tx.Exec("INSERT OR REPLACE INTO rating_current SELECT uid,release,points FROM rating_state WHERE release=?", rev)
-		if err != nil {
+		res, err = tx.Exec("INSERT OR REPLACE INTO rating_current SELECT uid,release,points FROM rating_state WHERE release=?", rev)
+		if err = scoreRows(int64(len(ids)), res, err); err != nil {
 			return err
-		}
-		if n, _ := res.RowsAffected(); n != int64(len(ids)) {
-			return scoreConflict
 		}
 		if p.AllVotes || len(p.Authors) > 0 {
 			if err = publishContribution(tx, rev, p.Authors); err != nil {
 				return err
 			}
 		}
-		_, err = tx.Exec("UPDATE score_job SET current=?,error='',attempts=0,lease=0", rev)
-		return err
+		res, err = tx.Exec("UPDATE score_job SET current=?,error='',attempts=0,lease=0 WHERE id=1 AND current=?", rev, p.Current)
+		return scoreRows(1, res, err)
 	})
 }
 func (a *app) scoreTick() error {
@@ -427,7 +574,9 @@ func (a *app) scoreWorker(ctx context.Context) {
 	for {
 		delay := 2 * time.Second
 		if err := a.scoreTick(); err != nil && !errors.Is(err, scoreConflict) {
-			_, _ = a.db.Exec("UPDATE score_job SET attempts=attempts+1,error=?", err.Error())
+			if _, recordErr := a.db.Exec("UPDATE score_job SET attempts=attempts+1,error=?", err.Error()); recordErr != nil {
+				log.Printf("score tick: %v; recording failure: %v", err, recordErr)
+			}
 			delay = 15 * time.Second
 		}
 		select {

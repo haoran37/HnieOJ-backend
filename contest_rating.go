@@ -231,7 +231,12 @@ func publicContestAC(tx *sql.Tx, c *ratingContest) error {
 
 func ratingContests(db *sql.DB) ([]ratingContest, error) {
 	out := []ratingContest{}
-	err := transaction(db, func(tx *sql.Tx) error {
+	err := func() error {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
 		type record struct {
 			id       int64
 			declared bool
@@ -272,7 +277,7 @@ func ratingContests(db *sql.DB) ([]ratingContest, error) {
 			out = append(out, c)
 		}
 		return nil
-	})
+	}()
 	return out, err
 }
 

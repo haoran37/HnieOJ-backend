@@ -564,7 +564,7 @@ func (a *app) scoreTick() error {
 	if err != nil {
 		return err
 	}
-	p, err := scorePlanFor(a.db)
+	p, err := scorePlanFor(a.rdb())
 	if err != nil {
 		return err
 	}
